@@ -1,0 +1,71 @@
+import type { AuthenticatedUser } from '../auth/auth.types.js';
+import { BookingsService } from './bookings.service.js';
+import { CreateBidDto } from './dto/create-bid.dto.js';
+import { CreateBookingDto } from './dto/create-booking.dto.js';
+import { ProviderQuoteDto } from './dto/provider-quote.dto.js';
+import { UpdateBookingStatusDto } from './dto/update-booking-status.dto.js';
+export declare class BookingsController {
+    private readonly bookingsService;
+    constructor(bookingsService: BookingsService);
+    create(user: AuthenticatedUser, request: CreateBookingDto): Promise<{
+        offered_price_pkr: number;
+        agreed_price_pkr: null;
+        base_visit_fee_pkr: number;
+        id: string;
+        pricing_mode: "fixed_visit" | "bidding";
+        status: string;
+        created_at: Date;
+    }>;
+    findAvailable(user: AuthenticatedUser): Promise<{
+        offered_price_pkr: number;
+        lat: number;
+        lng: number;
+        distance_km: number;
+        id: string;
+        category_id: number;
+        category_slug: string;
+        category_name: string;
+        pricing_mode: "fixed_visit" | "bidding";
+        status: string;
+        address_text: string;
+        description: string;
+        created_at: Date;
+    }[]>;
+    findMine(user: AuthenticatedUser): Promise<{
+        offered_price_pkr: number;
+        agreed_price_pkr: number | null;
+        quoted_price_pkr: number | null;
+        id: string;
+        customer_id: string;
+        provider_id: string | null;
+        category_id: number;
+        category_name: string;
+        pricing_mode: "fixed_visit" | "bidding";
+        status: string;
+        pickup_lat: number | null;
+        pickup_lng: number | null;
+        provider_lat: number | null;
+        provider_lng: number | null;
+        address_text: string;
+        description: string;
+        work_notes: string | null;
+        quote_approved: boolean;
+        created_at: Date;
+        customer_name: string;
+        customer_phone: string;
+        provider_name: string | null;
+        provider_phone: string | null;
+        provider_is_verified: boolean | null;
+    }[]>;
+    acceptFixedVisit(user: AuthenticatedUser, bookingId: string): Promise<any>;
+    quote(user: AuthenticatedUser, bookingId: string, quote: ProviderQuoteDto): Promise<any>;
+    approveQuote(user: AuthenticatedUser, bookingId: string): Promise<any>;
+    createBid(user: AuthenticatedUser, bookingId: string, bid: CreateBidDto): Promise<any>;
+    acceptBid(user: AuthenticatedUser, bookingId: string, bidId: string): Promise<{
+        booking_id: string;
+        provider_id: string;
+        agreed_price_pkr: number;
+        status: string;
+    }>;
+    updateStatus(user: AuthenticatedUser, bookingId: string, update: UpdateBookingStatusDto): Promise<any>;
+}

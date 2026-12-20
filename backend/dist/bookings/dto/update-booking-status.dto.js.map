@@ -1,0 +1,1 @@
+{"version":3,"file":"update-booking-status.dto.js","sourceRoot":"","sources":["../../../src/bookings/dto/update-booking-status.dto.ts"],"names":[],"mappings":";;;;;;;;;AAAA,OAAO,EAAE,MAAM,EAAE,MAAM,iBAAiB,CAAC;AACzC,OAAO,EAAE,oBAAoB,EAAE,MAAM,sBAAsB,CAAC;AAE5D,MAAM,OAAO,sBAAsB;IAEjC,MAAM,CAAwB;CAC/B;AADC;IADC,MAAM,CAAC,oBAAoB,CAAC;;sDACC"}

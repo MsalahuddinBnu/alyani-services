@@ -1,0 +1,63 @@
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { NearbyProvidersDto } from './dto/nearby-providers.dto.js';
+import { UpdateProviderStatusDto } from './dto/update-provider-status.dto.js';
+import { ProvidersService } from './providers.service.js';
+let ProvidersController = class ProvidersController {
+    providersService;
+    constructor(providersService) {
+        this.providersService = providersService;
+    }
+    updateStatus(user, update) {
+        return this.providersService.updateStatus(user, update);
+    }
+    getMyStatus(user) {
+        return this.providersService.getMyStatus(user);
+    }
+    findNearby(query) {
+        return this.providersService.findNearby(query);
+    }
+};
+__decorate([
+    Patch('status'),
+    UseGuards(JwtAuthGuard),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, UpdateProviderStatusDto]),
+    __metadata("design:returntype", void 0)
+], ProvidersController.prototype, "updateStatus", null);
+__decorate([
+    Get('me'),
+    UseGuards(JwtAuthGuard),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], ProvidersController.prototype, "getMyStatus", null);
+__decorate([
+    Get('nearby'),
+    __param(0, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [NearbyProvidersDto]),
+    __metadata("design:returntype", void 0)
+], ProvidersController.prototype, "findNearby", null);
+ProvidersController = __decorate([
+    Controller('providers'),
+    __metadata("design:paramtypes", [ProvidersService])
+], ProvidersController);
+export { ProvidersController };
+//# sourceMappingURL=providers.controller.js.map

@@ -1,0 +1,1484 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+
+function getApiUrl() {
+  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+  const hostname = typeof window === "undefined" ? "localhost" : window.location.hostname;
+  const protocol = typeof window === "undefined" ? "http:" : window.location.protocol;
+  return `${protocol}//${hostname}:3000`;
+}
+const sessionSubscribers = new Set<() => void>();
+
+function subscribeToSession(subscriber: () => void) {
+  sessionSubscribers.add(subscriber);
+  return () => sessionSubscribers.delete(subscriber);
+}
+
+function getSessionToken() {
+  return typeof window === "undefined"
+    ? null
+    : window.sessionStorage.getItem("alyani-admin-token");
+}
+
+function getSessionPhone() {
+  return typeof window === "undefined"
+    ? null
+    : window.sessionStorage.getItem("alyani-admin-phone");
+}
+
+function getServerSessionValue() {
+  return null;
+}
+
+function notifySessionSubscribers() {
+  sessionSubscribers.forEach((subscriber) => subscriber());
+}
+
+type AdminCategory = {
+  id: number;
+  slug: string;
+  name_en: string;
+  name_ur: string;
+  pricing_mode: string;
+  base_visit_fee_pkr: number;
+  commission_rate_pct: number;
+  is_active: boolean;
+};
+
+type PendingKyc = {
+  id: string;
+  user_id: string;
+  phone: string;
+  full_name: string;
+  cnic_number: string | null;
+  doc_or_issue_type: string;
+  storage_path: string | null;
+  status: string;
+  created_at: string;
+};
+
+type AdminProvider = {
+  user_id: string;
+  full_name: string;
+  phone: string;
+  wallet_balance_pkr: number;
+  credit_limit_pkr: number;
+  is_verified: boolean;
+  is_locked: boolean;
+  is_online: boolean;
+};
+
+type AdminBooking = {
+  id: string;
+  category_name: string;
+  pricing_mode: string;
+  status: string;
+  address_text: string;
+  customer_name: string;
+  provider_name: string | null;
+  offered_price_pkr: number | null;
+  quoted_price_pkr: number | null;
+  agreed_price_pkr: number | null;
+  created_at: string;
+  completed_at: string | null;
+};
+
+type AdminNotification = {
+  id: string;
+  title_en: string;
+  body_en: string;
+  is_read: boolean;
+  created_at: string;
+};
+
+type AuthResponse = {
+  access_token: string;
+  user: { phone: string; full_name: string };
+};
+
+type DashboardTab = "kyc" | "pricing" | "providers" | "bookings";
+type CategoryEdit = {
+  commission_rate_pct: string;
+  base_visit_fee_pkr: string;
+};
+type ProviderEdit = { credit_limit_pkr: string };
+type SettlementEdit = {
+  amount_pkr: string;
+  payment_method: "jazzcash" | "easypaisa";
+  payment_reference: string;
+};
+
+async function apiRequest<T>(
+  path: string,
+  token?: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const response = await fetch(`${getApiUrl()}${path}`, {
+    ...options,
+    headers,
+    cache: "no-store",
+  });
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const body = payload as { message?: string | string[] } | null;
+    const message = Array.isArray(body?.message)
+      ? body.message.join(", ")
+      : body?.message;
+    throw new Error(message || `Request failed (${response.status}).`);
+  }
+  return payload as T;
+}
+
+function formatPkr(amount: number) {
+  return new Intl.NumberFormat("en-PK", {
+    style: "currency",
+    currency: "PKR",
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+function statusPill(active: boolean, activeText: string, inactiveText: string) {
+  return (
+    <span
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+        active
+          ? "border-[#00F5D4]/25 bg-[#00F5D4]/10 text-[#00F5D4]"
+          : "border-white/10 bg-white/[0.04] text-slate-400"
+      }`}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${
+          active ? "bg-[#00F5D4]" : "bg-slate-500"
+        }`}
+      />
+      {active ? activeText : inactiveText}
+    </span>
+  );
+}
+
+async function requestNotificationPermission() {
+  if (
+    typeof window === "undefined" ||
+    !("Notification" in window) ||
+    window.Notification.permission !== "default"
+  ) {
+    return;
+  }
+  try {
+    await window.Notification.requestPermission();
+  } catch (requestError) {
+    console.error("Could not request notification permission.", requestError);
+  }
+}
+
+function AdminNotificationCenter({ token }: { token: string }) {
+  const [notifications, setNotifications] = useState<AdminNotification[]>([]);
+  const [isOpen, setIsOpen] = useState(false);
+  const [banner, setBanner] = useState<AdminNotification | null>(null);
+  const [error, setError] = useState("");
+  const seenIds = useRef(new Set<string>());
+  const hasLoaded = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let running = false;
+    const poll = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const next = await apiRequest<AdminNotification[]>(
+          "/notifications",
+          token,
+        );
+        if (cancelled) return;
+        const fresh = hasLoaded.current
+          ? next.filter(
+              (notification) =>
+                !notification.is_read && !seenIds.current.has(notification.id),
+            )
+          : [];
+        next.forEach((notification) => seenIds.current.add(notification.id));
+        hasLoaded.current = true;
+        setNotifications(next);
+        setError("");
+
+        if (fresh.length > 0) {
+          setBanner(fresh[0] ?? null);
+          if (
+            "Notification" in window &&
+            window.Notification.permission === "granted" &&
+            "serviceWorker" in navigator
+          ) {
+            try {
+              const registration = await navigator.serviceWorker.ready;
+              for (const notification of fresh) {
+                await registration.showNotification(notification.title_en, {
+                  body: notification.body_en,
+                  tag: notification.id,
+                });
+              }
+            } catch (notificationError) {
+              if (!cancelled) {
+                setError(
+                  notificationError instanceof Error
+                    ? notificationError.message
+                    : "Could not show a system notification.",
+                );
+              }
+            }
+          }
+        }
+      } catch (requestError) {
+        if (!cancelled) {
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not load notifications.",
+          );
+        }
+      } finally {
+        running = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [token]);
+
+  async function markAsRead(notificationId: string) {
+    try {
+      await apiRequest(
+        `/notifications/${notificationId}/read`,
+        token,
+        { method: "PATCH" },
+      );
+      setNotifications((current) =>
+        current.map((notification) =>
+          notification.id === notificationId
+            ? { ...notification, is_read: true }
+            : notification,
+        ),
+      );
+      setBanner((current) =>
+        current?.id === notificationId ? null : current,
+      );
+      setError("");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not mark notification as read.",
+      );
+    }
+  }
+
+  const unreadCount = notifications.filter(
+    (notification) => !notification.is_read,
+  ).length;
+
+  return (
+    <>
+      <div className="relative">
+        <button
+          aria-expanded={isOpen}
+          aria-label={`Notifications: ${unreadCount}`}
+          className="relative grid h-10 w-10 place-items-center rounded-xl border border-white/10 text-lg text-slate-200 transition hover:border-[#00F5D4]/40 hover:text-[#00F5D4]"
+          onClick={() => {
+            void requestNotificationPermission();
+            setIsOpen((current) => !current);
+          }}
+          type="button"
+        >
+          <svg
+            aria-hidden="true"
+            className="h-5 w-5"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+            viewBox="0 0 24 24"
+          >
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+            <path d="M10 21h4" />
+          </svg>
+          {unreadCount > 0 && (
+            <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-5 text-white">
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
+          )}
+        </button>
+        {isOpen && (
+          <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#0A1424] text-left shadow-2xl">
+            <h2 className="border-b border-white/[0.08] px-4 py-3 text-sm font-semibold">
+              Notifications
+            </h2>
+            {error && (
+              <p className="px-4 py-3 text-xs text-rose-200" role="alert">
+                {error}
+              </p>
+            )}
+            {notifications.length === 0 ? (
+              <p className="px-4 py-5 text-sm text-slate-400">
+                No notifications yet.
+              </p>
+            ) : (
+              <ul className="max-h-80 divide-y divide-white/[0.07] overflow-y-auto">
+                {notifications.map((notification) => (
+                  <li className="px-4 py-3" key={notification.id}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold">
+                          {notification.title_en}
+                        </p>
+                        <p className="mt-1 text-xs leading-5 text-slate-400">
+                          {notification.body_en}
+                        </p>
+                      </div>
+                      {!notification.is_read && (
+                        <button
+                          className="shrink-0 text-[11px] font-semibold text-[#00F5D4]"
+                          onClick={() => void markAsRead(notification.id)}
+                          type="button"
+                        >
+                          Mark read
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+      {banner && (
+        <div
+          className="fixed inset-x-4 top-4 z-[60] mx-auto max-w-lg rounded-2xl border border-[#00F5D4]/30 bg-[#0A1424] p-4 shadow-xl"
+          role="status"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold">{banner.title_en}</p>
+              <p className="mt-1 text-xs leading-5 text-slate-300">
+                {banner.body_en}
+              </p>
+            </div>
+            <button
+              aria-label="Dismiss notification"
+              className="text-xs text-[#00F5D4]"
+              onClick={() => setBanner(null)}
+              type="button"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export default function Home() {
+  const [phone, setPhone] = useState("");
+  const [fullName, setFullName] = useState("Alyani Admin");
+  const [otp, setOtp] = useState("");
+  const [otpRequested, setOtpRequested] = useState(false);
+  const token = useSyncExternalStore(
+    subscribeToSession,
+    getSessionToken,
+    getServerSessionValue,
+  );
+  const signedInPhone = useSyncExternalStore(
+    subscribeToSession,
+    getSessionPhone,
+    getServerSessionValue,
+  );
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [activeTab, setActiveTab] = useState<DashboardTab>("kyc");
+  const [categories, setCategories] = useState<AdminCategory[]>([]);
+  const [pendingKyc, setPendingKyc] = useState<PendingKyc[]>([]);
+  const [providers, setProviders] = useState<AdminProvider[]>([]);
+  const [bookings, setBookings] = useState<AdminBooking[]>([]);
+  const [categoryEdits, setCategoryEdits] = useState<
+    Record<number, CategoryEdit>
+  >({});
+  const [providerEdits, setProviderEdits] = useState<
+    Record<string, ProviderEdit>
+  >({});
+  const [settlementEdits, setSettlementEdits] = useState<
+    Record<string, SettlementEdit>
+  >({});
+  const [busy, setBusy] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const signOut = useCallback(() => {
+    window.sessionStorage.removeItem("alyani-admin-token");
+    window.sessionStorage.removeItem("alyani-admin-phone");
+    notifySessionSubscribers();
+    setCategories([]);
+    setPendingKyc([]);
+    setProviders([]);
+    setBookings([]);
+    setNotice("");
+  }, []);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    void navigator.serviceWorker.register("/sw.js").catch((registrationError) => {
+      console.error("Admin service worker registration failed.", registrationError);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const refresh = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setLoadingData(true);
+      setError("");
+      try {
+        const [nextCategories, nextKyc, nextProviders, nextBookings] =
+          await Promise.all([
+          apiRequest<AdminCategory[]>("/admin/categories", token),
+          apiRequest<PendingKyc[]>("/admin/kyc/pending", token),
+          apiRequest<AdminProvider[]>("/admin/providers", token),
+          apiRequest<AdminBooking[]>("/admin/bookings", token),
+        ]);
+        if (cancelled) return;
+        setCategories(nextCategories);
+        setPendingKyc(nextKyc);
+        setProviders(nextProviders);
+        setBookings(nextBookings);
+        setCategoryEdits(
+          Object.fromEntries(
+            nextCategories.map((category) => [
+              category.id,
+              {
+                commission_rate_pct: String(category.commission_rate_pct),
+                base_visit_fee_pkr: String(category.base_visit_fee_pkr),
+              },
+            ]),
+          ),
+        );
+        setProviderEdits(
+          Object.fromEntries(
+            nextProviders.map((provider) => [
+              provider.user_id,
+              { credit_limit_pkr: String(provider.credit_limit_pkr) },
+            ]),
+          ),
+        );
+        setSettlementEdits((current) =>
+          Object.fromEntries(
+            nextProviders.map((provider) => [
+              provider.user_id,
+              current[provider.user_id] ?? {
+                amount_pkr: "",
+                payment_method: "jazzcash",
+                payment_reference: "",
+              },
+            ]),
+          ),
+        );
+      } catch (requestError) {
+        if (cancelled) return;
+        const message =
+          requestError instanceof Error
+            ? requestError.message
+            : "Could not load admin data.";
+        setError(message);
+        if (message.includes("Unauthorized") || message.includes("401")) {
+          signOut();
+        }
+      } finally {
+        if (!cancelled) setLoadingData(false);
+      }
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, reloadVersion, signOut]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "bookings") return;
+    let cancelled = false;
+    let running = false;
+    const refreshBookings = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const nextBookings = await apiRequest<AdminBooking[]>(
+          "/admin/bookings",
+          token,
+        );
+        if (!cancelled) setBookings(nextBookings);
+      } catch (requestError) {
+        if (!cancelled) {
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not refresh live bookings.",
+          );
+        }
+      } finally {
+        running = false;
+      }
+    };
+    void refreshBookings();
+    const timer = window.setInterval(() => void refreshBookings(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab, token]);
+
+  function saveSession(response: AuthResponse) {
+    window.sessionStorage.setItem("alyani-admin-token", response.access_token);
+    window.sessionStorage.setItem("alyani-admin-phone", response.user.phone);
+    notifySessionSubscribers();
+    setError("");
+    setNotice("Admin session started.");
+    setReloadVersion((version) => version + 1);
+  }
+
+  async function sendOtp() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await apiRequest<{ message: string }>("/auth/request-otp", undefined, {
+        method: "POST",
+        body: JSON.stringify({ phone: phone.trim(), role: "admin" }),
+      });
+      setOtpRequested(true);
+      setNotice(result.message);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error ? requestError.message : "OTP request failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyOtp(
+    code: string,
+    loginPhone = phone.trim(),
+    askForNotificationPermission = true,
+  ) {
+    if (askForNotificationPermission) {
+      await requestNotificationPermission();
+    }
+    const result = await apiRequest<AuthResponse>("/auth/verify-otp", undefined, {
+      method: "POST",
+      body: JSON.stringify({
+        phone: loginPhone,
+        otp: code,
+        role: "admin",
+        full_name: fullName.trim(),
+      }),
+    });
+    saveSession(result);
+  }
+
+  async function quickDevLogin() {
+    const devPhone =
+      phone.trim() || process.env.NEXT_PUBLIC_DEV_ADMIN_PHONE?.trim() || "";
+    if (!devPhone) {
+      setError("Enter your provisioned admin phone number first.");
+      return;
+    }
+    const permissionRequest = requestNotificationPermission();
+    setPhone(devPhone);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await permissionRequest;
+      await apiRequest("/auth/request-otp", undefined, {
+        method: "POST",
+        body: JSON.stringify({ phone: devPhone, role: "admin" }),
+      });
+      await verifyOtp("123456", devPhone, false);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Quick admin login failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runAction(action: () => Promise<void>, successMessage: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await action();
+      setNotice(successMessage);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error ? requestError.message : "Action failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviewKyc(recordId: string, decision: "approve" | "reject") {
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/kyc/${recordId}/review`,
+        token ?? undefined,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ decision }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, decision === "approve" ? "KYC approved." : "KYC rejected.");
+  }
+
+  async function saveCategory(categoryId: number) {
+    const edit = categoryEdits[categoryId];
+    if (!edit) return;
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/categories/${categoryId}/commission`,
+        token ?? undefined,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            commission_rate_pct: Number(edit.commission_rate_pct),
+            base_visit_fee_pkr: Number(edit.base_visit_fee_pkr),
+          }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, "Category pricing saved.");
+  }
+
+  async function saveCreditLimit(providerId: string) {
+    const edit = providerEdits[providerId];
+    if (!edit) return;
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/providers/${providerId}/credit-limit`,
+        token ?? undefined,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            credit_limit_pkr: Number(edit.credit_limit_pkr),
+          }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, "Provider credit limit updated.");
+  }
+
+  async function toggleProviderLock(provider: AdminProvider) {
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/providers/${provider.user_id}/credit-limit`,
+        token ?? undefined,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ is_locked: !provider.is_locked }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, provider.is_locked ? "Provider unlocked." : "Provider locked.");
+  }
+
+  async function settleProvider(providerId: string) {
+    const settlement = settlementEdits[providerId];
+    if (!settlement) return;
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/providers/${providerId}/settle`,
+        token ?? undefined,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            amount_pkr: Number(settlement.amount_pkr),
+            payment_method: settlement.payment_method,
+            payment_reference: settlement.payment_reference.trim(),
+          }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, "Settlement recorded and wallet refreshed.");
+  }
+
+  if (!token) {
+    return (
+      <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#060D1A] px-5 py-12 text-white">
+        <div className="pointer-events-none absolute -left-40 top-[-10rem] h-[28rem] w-[28rem] rounded-full bg-[#00F5D4]/10 blur-[110px]" />
+        <div className="pointer-events-none absolute -bottom-48 right-[-8rem] h-[32rem] w-[32rem] rounded-full bg-cyan-500/10 blur-[120px]" />
+        <section className="relative w-full max-w-[460px] rounded-3xl border border-white/10 bg-[#0A1424]/90 p-8 shadow-2xl shadow-black/30 sm:p-10">
+          <div className="mb-9 flex items-center gap-3">
+            <div className="grid h-12 w-12 place-items-center rounded-2xl border border-[#00F5D4]/30 bg-[#00F5D4]/10 text-lg font-black text-[#00F5D4]">
+              A
+            </div>
+            <div>
+              <p className="text-sm font-bold tracking-[0.2em] text-white">
+                ALYANI <span className="text-[#00F5D4]">SERVICES</span>
+              </p>
+              <p className="mt-1 text-xs text-slate-400">Admin control panel</p>
+            </div>
+          </div>
+          <div className="mb-7">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-[#00F5D4]">
+              Secure access
+            </p>
+            <h1 className="text-3xl font-semibold tracking-tight">Welcome back</h1>
+            <p className="mt-2 text-sm leading-6 text-slate-400">
+              Trusted home services in Pakistan. Sign in to manage provider operations.
+            </p>
+          </div>
+          <div className="space-y-4">
+            <label className="block">
+              <span className="mb-2 block text-sm font-medium text-slate-300">
+                Phone number
+              </span>
+              <input
+                autoComplete="tel"
+                className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                onChange={(event) => setPhone(event.target.value)}
+                placeholder="+923001234567"
+                value={phone}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-2 block text-sm font-medium text-slate-300">
+                Name
+              </span>
+              <input
+                autoComplete="name"
+                className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                onChange={(event) => setFullName(event.target.value)}
+                value={fullName}
+              />
+            </label>
+            <div className="flex gap-3">
+              <label className="block min-w-0 flex-1">
+                <span className="mb-2 block text-sm font-medium text-slate-300">
+                  One-time password
+                </span>
+                <input
+                  autoComplete="one-time-code"
+                  className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm tracking-[0.25em] text-white outline-none transition placeholder:tracking-normal placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                  inputMode="numeric"
+                  maxLength={6}
+                  onChange={(event) => setOtp(event.target.value)}
+                  placeholder="••••••"
+                  value={otp}
+                />
+              </label>
+              <button
+                className="mt-[30px] shrink-0 rounded-xl border border-white/10 px-4 text-xs font-semibold text-slate-300 transition hover:border-[#00F5D4]/40 hover:text-[#00F5D4] disabled:opacity-50"
+                disabled={busy || !phone.trim()}
+                onClick={sendOtp}
+                type="button"
+              >
+                Send OTP
+              </button>
+            </div>
+            <button
+              className="w-full rounded-xl bg-[#00F5D4] px-4 py-3.5 text-sm font-bold text-[#04101C] shadow-lg shadow-[#00F5D4]/10 transition hover:bg-[#50ffe5] disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={busy || !otpRequested || otp.length !== 6}
+              onClick={() =>
+                void runAction(
+                  () => verifyOtp(otp),
+                  "Admin session started.",
+                )
+              }
+              type="button"
+            >
+              {busy ? "Signing in..." : "Sign in"}
+            </button>
+            <div className="relative py-1">
+              <div className="absolute inset-0 flex items-center">
+                <span className="w-full border-t border-white/[0.08]" />
+              </div>
+              <div className="relative flex justify-center">
+                <span className="bg-[#0A1424] px-3 text-[11px] uppercase tracking-[0.18em] text-slate-600">
+                  Development
+                </span>
+              </div>
+            </div>
+            <button
+              className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
+              disabled={busy}
+              onClick={quickDevLogin}
+              type="button"
+            >
+              Quick Dev Admin Login
+            </button>
+            <p className="text-center text-xs leading-5 text-slate-500">
+              Dev OTP is <span className="font-semibold text-slate-300">123456</span>.
+              The phone must already be provisioned as an admin.
+            </p>
+            {error && (
+              <p
+                className="rounded-xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm leading-5 text-rose-200"
+                role="alert"
+              >
+                {error}
+              </p>
+            )}
+            {notice && (
+              <p
+                className="rounded-xl border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm text-[#9efff2]"
+                role="status"
+              >
+                {notice}
+              </p>
+            )}
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  const tabs: { id: DashboardTab; label: string; count: number }[] = [
+    { id: "kyc", label: "KYC approvals", count: pendingKyc.length },
+    { id: "pricing", label: "Commission & pricing", count: categories.length },
+    { id: "providers", label: "Providers & wallets", count: providers.length },
+    { id: "bookings", label: "Live Bookings", count: bookings.length },
+  ];
+
+  return (
+    <main className="min-h-screen bg-[#060D1A] text-slate-100">
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(0,245,212,0.06),transparent_35%)]" />
+      <div className="relative mx-auto max-w-[1440px] px-4 py-6 sm:px-7 lg:px-10">
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-5 border-b border-white/[0.08] pb-6">
+          <div className="flex items-center gap-3">
+            <div className="grid h-11 w-11 place-items-center rounded-2xl border border-[#00F5D4]/30 bg-[#00F5D4]/10 font-black text-[#00F5D4]">
+              A
+            </div>
+            <div>
+              <p className="text-sm font-bold tracking-[0.18em]">
+                ALYANI <span className="text-[#00F5D4]">SERVICES</span>
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Operations dashboard</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="hidden text-right sm:block">
+              <p className="text-xs text-slate-500">Signed in as admin</p>
+              <p className="mt-1 text-sm font-medium text-slate-200">
+                {signedInPhone}
+              </p>
+            </div>
+            <AdminNotificationCenter key={token} token={token} />
+            <button
+              className="rounded-xl border border-white/10 px-4 py-2.5 text-sm font-medium text-slate-300 transition hover:border-rose-300/30 hover:text-rose-200"
+              onClick={signOut}
+              type="button"
+            >
+              Sign out
+            </button>
+          </div>
+        </header>
+
+        <section className="mb-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            { label: "Pending KYC", value: pendingKyc.length, tint: "teal" },
+            { label: "Service categories", value: categories.length, tint: "blue" },
+            { label: "Registered providers", value: providers.length, tint: "violet" },
+            { label: "Live bookings", value: bookings.length, tint: "teal" },
+          ].map((stat) => (
+            <div
+              className="rounded-2xl border border-white/[0.08] bg-[#0A1424]/85 p-5"
+              key={stat.label}
+            >
+              <p className="text-sm text-slate-400">{stat.label}</p>
+              <p
+                className={`mt-3 text-3xl font-semibold tracking-tight ${
+                  stat.tint === "teal"
+                    ? "text-[#00F5D4]"
+                    : stat.tint === "blue"
+                      ? "text-sky-300"
+                      : "text-violet-300"
+                }`}
+              >
+                {stat.value}
+              </p>
+            </div>
+          ))}
+        </section>
+
+        <nav className="mb-6 flex gap-2 overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#0A1424]/80 p-2">
+          {tabs.map((tab) => (
+            <button
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              className={`flex shrink-0 items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition ${
+                activeTab === tab.id
+                  ? "bg-[#00F5D4] text-[#04101C]"
+                  : "text-slate-400 hover:bg-white/[0.04] hover:text-white"
+              }`}
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              type="button"
+            >
+              {tab.label}
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] ${
+                  activeTab === tab.id
+                    ? "bg-[#04101C]/10"
+                    : "bg-white/[0.07] text-slate-400"
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          ))}
+          <button
+            className="ml-auto shrink-0 rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/[0.04] hover:text-[#00F5D4] disabled:opacity-50"
+            disabled={loadingData}
+            onClick={() => setReloadVersion((version) => version + 1)}
+            type="button"
+          >
+            {loadingData ? "Refreshing..." : "Refresh"}
+          </button>
+        </nav>
+
+        {error && (
+          <div
+            className="mb-5 flex items-start justify-between gap-4 rounded-xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm text-rose-200"
+            role="alert"
+          >
+            <span>{error}</span>
+            {error.includes("401") || error.includes("Unauthorized") ? (
+              <button
+                className="shrink-0 underline underline-offset-4"
+                onClick={signOut}
+                type="button"
+              >
+                Sign in again
+              </button>
+            ) : null}
+          </div>
+        )}
+        {notice && (
+          <div
+            className="mb-5 rounded-xl border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm text-[#9efff2]"
+            role="status"
+          >
+            {notice}
+          </div>
+        )}
+
+        {loadingData ? (
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424]/80 p-12 text-center text-sm text-slate-400">
+            Loading admin data...
+          </div>
+        ) : (
+          <>
+            {activeTab === "kyc" && (
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                      Identity review
+                    </p>
+                    <h1 className="mt-2 text-xl font-semibold">Pending KYC approvals</h1>
+                  </div>
+                  <p className="text-sm text-slate-500">
+                    Review provider identity documents before activation.
+                  </p>
+                </div>
+                {pendingKyc.length === 0 ? (
+                  <div className="px-6 py-16 text-center">
+                    <p className="text-base font-medium text-slate-300">
+                      No pending KYC applications
+                    </p>
+                    <p className="mt-2 text-sm text-slate-500">
+                      New submissions will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[820px] text-left text-sm">
+                      <thead className="bg-white/[0.025] text-xs uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-6 py-4 font-medium">Provider</th>
+                          <th className="px-6 py-4 font-medium">CNIC</th>
+                          <th className="px-6 py-4 font-medium">Document</th>
+                          <th className="px-6 py-4 font-medium">Submitted</th>
+                          <th className="px-6 py-4 text-right font-medium">Decision</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {pendingKyc.map((record) => (
+                          <tr className="hover:bg-white/[0.02]" key={record.id}>
+                            <td className="px-6 py-4">
+                              <p className="font-medium text-slate-100">
+                                {record.full_name}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                {record.phone}
+                              </p>
+                            </td>
+                            <td className="px-6 py-4 font-mono text-slate-300">
+                              {record.cnic_number || "Not provided"}
+                            </td>
+                            <td className="px-6 py-4">
+                              {record.storage_path ? (
+                                <span className="max-w-[200px] truncate text-slate-300" title={record.storage_path}>
+                                  {record.storage_path}
+                                </span>
+                              ) : (
+                                <span className="text-slate-600">No file path</span>
+                              )}
+                              <p className="mt-1 text-xs text-slate-500">
+                                {record.doc_or_issue_type}
+                              </p>
+                            </td>
+                            <td className="px-6 py-4 text-slate-400">
+                              {new Date(record.created_at).toLocaleDateString()}
+                            </td>
+                            <td className="px-6 py-4">
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  className="rounded-lg border border-rose-300/20 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-300/10 disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => void reviewKyc(record.id, "reject")}
+                                  type="button"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  className="rounded-lg bg-[#00F5D4] px-3 py-2 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => void reviewKyc(record.id, "approve")}
+                                  type="button"
+                                >
+                                  Approve
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activeTab === "pricing" && (
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                      Business controls
+                    </p>
+                    <h1 className="mt-2 text-xl font-semibold">
+                      Commission & pricing
+                    </h1>
+                  </div>
+                  <p className="text-sm text-slate-500">
+                    Changes apply to subsequent booking completions.
+                  </p>
+                </div>
+                <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-2">
+                  {categories.map((category) => {
+                    const edit = categoryEdits[category.id];
+                    return (
+                      <article
+                        className="rounded-2xl border border-white/[0.08] bg-[#060D1A]/60 p-5"
+                        key={category.id}
+                      >
+                        <div className="mb-5 flex items-start justify-between gap-3">
+                          <div>
+                            <h2 className="font-semibold text-slate-100">
+                              {category.name_en}
+                            </h2>
+                            <p className="mt-1 text-xs text-slate-500">
+                              {category.slug} · {category.pricing_mode}
+                            </p>
+                          </div>
+                          {statusPill(category.is_active, "Active", "Inactive")}
+                        </div>
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <label>
+                            <span className="mb-2 block text-xs font-medium text-slate-400">
+                              Commission rate (%)
+                            </span>
+                            <input
+                              className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                              max="100"
+                              min="0"
+                              onChange={(event) =>
+                                setCategoryEdits((current) => ({
+                                  ...current,
+                                  [category.id]: {
+                                    ...current[category.id],
+                                    commission_rate_pct: event.target.value,
+                                  },
+                                }))
+                              }
+                              step="0.01"
+                              type="number"
+                              value={edit?.commission_rate_pct ?? ""}
+                            />
+                          </label>
+                          <label>
+                            <span className="mb-2 block text-xs font-medium text-slate-400">
+                              Base visit fee (PKR)
+                            </span>
+                            <input
+                              className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                              min="0"
+                              onChange={(event) =>
+                                setCategoryEdits((current) => ({
+                                  ...current,
+                                  [category.id]: {
+                                    ...current[category.id],
+                                    base_visit_fee_pkr: event.target.value,
+                                  },
+                                }))
+                              }
+                              step="0.01"
+                              type="number"
+                              value={edit?.base_visit_fee_pkr ?? ""}
+                            />
+                          </label>
+                        </div>
+                        <div className="mt-5 flex items-center justify-between">
+                          <p className="text-xs text-slate-500">
+                            Urdu: {category.name_ur}
+                          </p>
+                          <button
+                            className="rounded-lg bg-[#00F5D4] px-4 py-2 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                            disabled={busy || !edit}
+                            onClick={() => void saveCategory(category.id)}
+                            type="button"
+                          >
+                            Save changes
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                {categories.length === 0 && (
+                  <p className="px-6 py-12 text-center text-sm text-slate-500">
+                    No service categories found.
+                  </p>
+                )}
+              </section>
+            )}
+
+            {activeTab === "bookings" && (
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                      Operations monitor
+                    </p>
+                    <h1 className="mt-2 text-xl font-semibold">Live Bookings</h1>
+                  </div>
+                  <p className="text-sm text-slate-500">
+                    Automatically refreshes every 4 seconds · latest 100 bookings
+                  </p>
+                </div>
+                {bookings.length === 0 ? (
+                  <p className="px-6 py-12 text-center text-sm text-slate-500">
+                    No bookings found.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[1100px] text-left text-sm">
+                      <thead className="bg-white/[0.025] text-xs uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-5 py-4 font-medium">Booking</th>
+                          <th className="px-5 py-4 font-medium">Customer / provider</th>
+                          <th className="px-5 py-4 font-medium">Service</th>
+                          <th className="px-5 py-4 font-medium">Status</th>
+                          <th className="px-5 py-4 text-right font-medium">Budget</th>
+                          <th className="px-5 py-4 text-right font-medium">Quote</th>
+                          <th className="px-5 py-4 text-right font-medium">Agreed</th>
+                          <th className="px-5 py-4 font-medium">Created</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {bookings.map((booking) => (
+                          <tr className="align-top hover:bg-white/[0.02]" key={booking.id}>
+                            <td className="px-5 py-4">
+                              <p className="font-mono text-xs text-slate-300">
+                                {booking.id.slice(0, 8)}
+                              </p>
+                              <p className="mt-1 max-w-48 truncate text-xs text-slate-500" title={booking.address_text}>
+                                {booking.address_text}
+                              </p>
+                            </td>
+                            <td className="px-5 py-4">
+                              <p className="font-medium text-slate-200">
+                                {booking.customer_name}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                {booking.provider_name ?? "Unassigned"}
+                              </p>
+                            </td>
+                            <td className="px-5 py-4">
+                              <p className="font-medium text-slate-200">
+                                {booking.category_name}
+                              </p>
+                              <p className="mt-1 text-xs capitalize text-slate-500">
+                                {booking.pricing_mode.replaceAll("_", " ")}
+                              </p>
+                            </td>
+                            <td className="px-5 py-4">
+                              <span className="inline-flex rounded-full border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-2.5 py-1 text-xs capitalize text-[#00F5D4]">
+                                {booking.status.replaceAll("_", " ")}
+                              </span>
+                            </td>
+                            <td className="px-5 py-4 text-right text-slate-300">
+                              {booking.offered_price_pkr === null
+                                ? "—"
+                                : formatPkr(booking.offered_price_pkr)}
+                            </td>
+                            <td className="px-5 py-4 text-right text-slate-300">
+                              {booking.quoted_price_pkr === null
+                                ? "—"
+                                : formatPkr(booking.quoted_price_pkr)}
+                            </td>
+                            <td className="px-5 py-4 text-right font-semibold text-[#00F5D4]">
+                              {booking.agreed_price_pkr === null
+                                ? "—"
+                                : formatPkr(booking.agreed_price_pkr)}
+                            </td>
+                            <td className="px-5 py-4 text-xs text-slate-500">
+                              {new Date(booking.created_at).toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activeTab === "providers" && (
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                      Provider accounts
+                    </p>
+                    <h1 className="mt-2 text-xl font-semibold">
+                      Providers & wallets
+                    </h1>
+                  </div>
+                  <p className="text-sm text-slate-500">
+                    Adjust credit exposure, account access, and settlements.
+                  </p>
+                </div>
+                {providers.length === 0 ? (
+                  <div className="px-6 py-16 text-center">
+                    <p className="text-base font-medium text-slate-300">
+                      No providers found
+                    </p>
+                    <p className="mt-2 text-sm text-slate-500">
+                      Provider accounts will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.07]">
+                    {providers.map((provider) => {
+                      const edit = providerEdits[provider.user_id];
+                      const settlement = settlementEdits[provider.user_id];
+                      return (
+                        <article className="p-5 sm:p-6" key={provider.user_id}>
+                          <div className="flex flex-wrap items-start justify-between gap-4">
+                            <div>
+                              <h2 className="font-semibold text-slate-100">
+                                {provider.full_name}
+                              </h2>
+                              <p className="mt-1 text-sm text-slate-500">
+                                {provider.phone}
+                              </p>
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                {statusPill(provider.is_verified, "Verified", "Unverified")}
+                                {statusPill(provider.is_locked, "Locked", "Unlocked")}
+                                {statusPill(provider.is_online, "Online", "Offline")}
+                              </div>
+                            </div>
+                            <div className="grid min-w-[220px] grid-cols-2 gap-3 text-right">
+                              <div>
+                                <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                                  Owed commission
+                                </p>
+                                <p className="mt-1 font-semibold text-amber-200">
+                                  {formatPkr(provider.wallet_balance_pkr)}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                                  Credit limit
+                                </p>
+                                <p className="mt-1 font-semibold text-slate-200">
+                                  {formatPkr(provider.credit_limit_pkr)}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-5 grid gap-4 rounded-xl border border-white/[0.07] bg-[#060D1A]/55 p-4 lg:grid-cols-[minmax(190px,0.8fr)_auto_minmax(420px,1.5fr)] lg:items-end">
+                            <label>
+                              <span className="mb-2 block text-xs font-medium text-slate-400">
+                                Credit limit (PKR)
+                              </span>
+                              <input
+                                className="w-full rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                min="0.01"
+                                onChange={(event) =>
+                                  setProviderEdits((current) => ({
+                                    ...current,
+                                    [provider.user_id]: {
+                                      credit_limit_pkr: event.target.value,
+                                    },
+                                  }))
+                                }
+                                step="0.01"
+                                type="number"
+                                value={edit?.credit_limit_pkr ?? ""}
+                              />
+                            </label>
+                            <div className="flex gap-2">
+                              <button
+                                className="rounded-lg border border-white/10 px-3 py-2.5 text-xs font-semibold text-slate-300 transition hover:border-white/20 disabled:opacity-50"
+                                disabled={busy || !edit}
+                                onClick={() => void saveCreditLimit(provider.user_id)}
+                                type="button"
+                              >
+                                Save limit
+                              </button>
+                              <button
+                                className={`rounded-lg px-3 py-2.5 text-xs font-bold transition disabled:opacity-50 ${
+                                  provider.is_locked
+                                    ? "bg-[#00F5D4] text-[#04101C] hover:bg-[#50ffe5]"
+                                    : "border border-rose-300/20 text-rose-200 hover:bg-rose-300/10"
+                                }`}
+                                disabled={busy}
+                                onClick={() => void toggleProviderLock(provider)}
+                                type="button"
+                              >
+                                {provider.is_locked ? "Unlock" : "Lock"}
+                              </button>
+                            </div>
+                            <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(130px,1fr)_auto]">
+                              <input
+                                aria-label="Settlement amount in PKR"
+                                className="min-w-0 rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                min="0.01"
+                                onChange={(event) =>
+                                  setSettlementEdits((current) => ({
+                                    ...current,
+                                    [provider.user_id]: {
+                                      ...current[provider.user_id],
+                                      amount_pkr: event.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder="Amount"
+                                step="0.01"
+                                type="number"
+                                value={settlement?.amount_pkr ?? ""}
+                              />
+                              <select
+                                aria-label="Payment method"
+                                className="rounded-lg border border-white/10 bg-[#0A1424] px-2 py-2.5 text-xs text-slate-200 outline-none focus:border-[#00F5D4]/50"
+                                onChange={(event) =>
+                                  setSettlementEdits((current) => ({
+                                    ...current,
+                                    [provider.user_id]: {
+                                      ...current[provider.user_id],
+                                      payment_method: event.target.value as
+                                        | "jazzcash"
+                                        | "easypaisa",
+                                    },
+                                  }))
+                                }
+                                value={settlement?.payment_method ?? "jazzcash"}
+                              >
+                                <option value="jazzcash">JazzCash</option>
+                                <option value="easypaisa">EasyPaisa</option>
+                              </select>
+                              <input
+                                aria-label="Payment reference"
+                                className="min-w-0 rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-xs text-white outline-none focus:border-[#00F5D4]/50"
+                                onChange={(event) =>
+                                  setSettlementEdits((current) => ({
+                                    ...current,
+                                    [provider.user_id]: {
+                                      ...current[provider.user_id],
+                                      payment_reference: event.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder="Payment reference"
+                                value={settlement?.payment_reference ?? ""}
+                              />
+                              <button
+                                className="rounded-lg border border-[#00F5D4]/25 px-3 py-2.5 text-xs font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/10 disabled:opacity-50"
+                                disabled={
+                                  busy ||
+                                  !settlement?.amount_pkr ||
+                                  !settlement.payment_reference.trim()
+                                }
+                                onClick={() => void settleProvider(provider.user_id)}
+                                type="button"
+                              >
+                                Record settlement
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        )}
+
+        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-5 text-xs text-slate-600">
+          <span>ALYANI SERVICES · PAKISTAN OPERATIONS</span>
+          <span>
+            Connected to {process.env.NEXT_PUBLIC_API_URL ?? "this host:3000"}
+          </span>
+        </footer>
+      </div>
+    </main>
+  );
+}

@@ -1,0 +1,113 @@
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+import { Body, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Post, Patch, UseGuards, } from '@nestjs/common';
+import { AdminOnlyGuard } from '../auth/admin-only.guard.js';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { AdminService } from './admin.service.js';
+import { ReviewKycDto } from './dto/review-kyc.dto.js';
+import { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
+import { UpdateProviderCreditLimitDto } from './dto/update-provider-credit-limit.dto.js';
+import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
+let AdminController = class AdminController {
+    adminService;
+    constructor(adminService) {
+        this.adminService = adminService;
+    }
+    getCategories() {
+        return this.adminService.getCategories();
+    }
+    getProviders() {
+        return this.adminService.getProviders();
+    }
+    getBookings() {
+        return this.adminService.getBookings();
+    }
+    updateCategoryCommission(categoryId, update) {
+        return this.adminService.updateCategoryCommission(categoryId, update);
+    }
+    updateProviderCreditLimit(userId, update) {
+        return this.adminService.updateProviderCreditLimit(userId, update);
+    }
+    settleProvider(userId, payment) {
+        return this.adminService.settleProvider(userId, payment);
+    }
+    getPendingKyc() {
+        return this.adminService.getPendingKyc();
+    }
+    reviewKyc(recordId, review) {
+        return this.adminService.reviewKyc(recordId, review);
+    }
+};
+__decorate([
+    Get('categories'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getCategories", null);
+__decorate([
+    Get('providers'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getProviders", null);
+__decorate([
+    Get('bookings'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getBookings", null);
+__decorate([
+    Patch('categories/:id/commission'),
+    __param(0, Param('id', ParseIntPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, UpdateCategoryCommissionDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "updateCategoryCommission", null);
+__decorate([
+    Patch('providers/:userId/credit-limit'),
+    __param(0, Param('userId', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, UpdateProviderCreditLimitDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "updateProviderCreditLimit", null);
+__decorate([
+    Post('providers/:userId/settle'),
+    __param(0, Param('userId', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, SettleWalletDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "settleProvider", null);
+__decorate([
+    Get('kyc/pending'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getPendingKyc", null);
+__decorate([
+    Patch('kyc/:id/review'),
+    __param(0, Param('id', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, ReviewKycDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "reviewKyc", null);
+AdminController = __decorate([
+    Controller('admin'),
+    UseGuards(JwtAuthGuard, AdminOnlyGuard),
+    __metadata("design:paramtypes", [AdminService])
+], AdminController);
+export { AdminController };
+//# sourceMappingURL=admin.controller.js.map

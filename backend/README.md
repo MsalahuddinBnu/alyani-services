@@ -8,6 +8,10 @@ The API reads `DATABASE_URL` from the repository-root `.env` file. Keep that fil
 untracked; the connection pool uses TLS with certificate verification disabled
 for compatibility with the Supabase session pooler.
 
+For Vercel, set `DATABASE_URL` and `JWT_SECRET` as production environment
+variables. `api/index.ts` serves the same NestJS app as local startup, with
+wildcard CORS unless `ALLOWED_ORIGINS` is configured.
+
 ## Development
 
 Run these commands from `backend/`:

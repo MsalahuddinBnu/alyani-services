@@ -18,7 +18,8 @@ In another terminal:
 ```powershell
 Set-Location "D:\Alyani services\admin-web"
 Copy-Item .env.example .env.local
-# Optionally set NEXT_PUBLIC_DEV_ADMIN_PHONE in .env.local to the seeded phone.
+# Set NEXT_PUBLIC_API_URL=http://localhost:3000 in .env.local if not already set.
+# Optionally set NEXT_PUBLIC_DEV_ADMIN_PHONE to the seeded phone.
 npm run dev
 ```
 
@@ -30,5 +31,9 @@ accounts.
 
 The dashboard provides pending KYC review, category commission/base-fee editing,
 provider credit-limit and lock controls, and admin-recorded wallet settlements.
-The backend restricts these routes to authenticated admin users and enables
-CORS for `http://localhost:3001`.
+The dashboard calls the NestJS API directly from the browser; it does not host
+or bundle the backend. For Vercel, set `NEXT_PUBLIC_API_URL` to the deployed
+backend's base URL (for example, `https://api.example.com`) in the admin-web
+project's environment variables and redeploy. The backend must allow the
+admin-web origin through its `ALLOWED_ORIGINS` setting; it already allows
+`http://localhost:3001` for local development.

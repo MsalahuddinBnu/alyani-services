@@ -12,7 +12,7 @@ function getApiUrl() {
   const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
   if (configuredUrl) return configuredUrl.replace(/\/+$/, "");
   if (process.env.NODE_ENV === "development") return "http://localhost:3000";
-  return "/api";
+  throw new Error("NEXT_PUBLIC_API_URL must be set to the NestJS API URL.");
 }
 const sessionSubscribers = new Set<() => void>();
 
@@ -1475,7 +1475,11 @@ export default function Home() {
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-5 text-xs text-slate-600">
           <span>ALYANI SERVICES · PAKISTAN OPERATIONS</span>
           <span>
-            Connected to {process.env.NEXT_PUBLIC_API_URL ?? "/api"}
+            Connected to{" "}
+            {process.env.NEXT_PUBLIC_API_URL?.trim() ||
+              (process.env.NODE_ENV === "development"
+                ? "http://localhost:3000"
+                : "API URL not configured")}
           </span>
         </footer>
       </div>

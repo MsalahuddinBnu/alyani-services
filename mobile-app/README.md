@@ -13,10 +13,11 @@ npm run dev
 ```
 
 The app runs at [http://localhost:3002](http://localhost:3002) and calls the
-NestJS API at `NEXT_PUBLIC_API_URL` (default `http://localhost:3000`). Ensure
-the backend is running with development OTP support and has CORS enabled for
-this origin. On a physical Android device, set the API URL to a host reachable
-from the device and allow the app origin in backend CORS.
+NestJS API at `NEXT_PUBLIC_API_URL` (default `http://localhost:3000` in
+development and `/api` in production). The production Next.js app exposes the
+backend through its same-origin `/api/*` route. On a physical Android device,
+set the API URL to a host reachable from the device and allow the app origin in
+backend CORS.
 
 Sign in as a customer or provider with a provisioned phone number and the
 development OTP `123456`. Provider online status requires admin-approved KYC.

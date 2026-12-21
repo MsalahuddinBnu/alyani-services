@@ -2,7 +2,22 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 
-export async function createApp(corsOrigin = process.env.ALLOWED_ORIGINS || '*') {
+const defaultCorsOrigins = [
+  'https://alyani-services.vercel.app',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:3002',
+];
+
+function getCorsOrigins(): string[] {
+  const configuredOrigins = process.env.ALLOWED_ORIGINS
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return configuredOrigins?.length ? configuredOrigins : defaultCorsOrigins;
+}
+
+export async function createApp(corsOrigin: string | string[] = getCorsOrigins()) {
   const app = await NestFactory.create(AppModule);
   app.useGlobalPipes(
     new ValidationPipe({

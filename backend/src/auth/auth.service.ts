@@ -2,6 +2,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -42,6 +43,9 @@ interface AdminUserRow extends QueryResultRow {
 export class AuthService {
   private readonly otpChallenges = new Map<string, OtpChallenge>();
   private readonly isDevelopmentMode: boolean;
+  private readonly isProductionMode: boolean;
+  private readonly isOtpBypassEnabled: boolean;
+  private readonly allowedOtpPhones: Set<string>;
 
   constructor(
     private readonly database: DatabaseService,
@@ -54,12 +58,22 @@ export class AuthService {
       'production';
     this.isDevelopmentMode =
       environment === 'development' || environment === 'test';
+    this.isProductionMode = environment === 'production';
+    this.isOtpBypassEnabled =
+      this.isDevelopmentMode ||
+      configService.get<string>('OTP_DEV_BYPASS')?.toLowerCase() === 'true';
+    this.allowedOtpPhones = new Set(
+      (configService.get<string>('OTP_DEV_ALLOWED_PHONES') ?? '')
+        .split(',')
+        .map((phone) => phone.trim())
+        .filter(Boolean),
+    );
   }
 
   async requestOtp(
     request: RequestOtpDto,
   ): Promise<{ success: true; message: string }> {
-    this.assertOtpDeliveryAvailable();
+    this.assertOtpDeliveryAvailable(request.phone);
     if (request.role === AuthRole.Admin) {
       const admin = await this.database.query<AdminUserRow>(
         `SELECT id FROM public.users
@@ -71,15 +85,19 @@ export class AuthService {
       }
     }
 
-    this.otpChallenges.set(request.phone, {
-      code: DEVELOPMENT_OTP,
-      role: request.role,
-      expiresAt: Date.now() + OTP_TTL_MS,
-    });
+    if (!this.usesStatelessOtpBypass()) {
+      this.otpChallenges.set(request.phone, {
+        code: DEVELOPMENT_OTP,
+        role: request.role,
+        expiresAt: Date.now() + OTP_TTL_MS,
+      });
+    }
 
     return {
       success: true,
-      message: 'OTP sent (use 123456 in dev)',
+      message: this.usesStatelessOtpBypass()
+        ? 'OTP sent (use 123456 for allowlisted test phones)'
+        : 'OTP sent (use 123456 in dev)',
     };
   }
 
@@ -87,9 +105,15 @@ export class AuthService {
     access_token: string;
     user: UserProfile;
   }> {
-    this.assertOtpDeliveryAvailable();
+    this.assertOtpDeliveryAvailable(request.phone);
 
-    const challenge = this.otpChallenges.get(request.phone);
+    const challenge = this.usesStatelessOtpBypass()
+      ? {
+          code: DEVELOPMENT_OTP,
+          role: request.role,
+          expiresAt: Date.now() + OTP_TTL_MS,
+        }
+      : this.otpChallenges.get(request.phone);
     if (
       !challenge ||
       challenge.expiresAt < Date.now() ||
@@ -145,10 +169,32 @@ export class AuthService {
     };
   }
 
-  private assertOtpDeliveryAvailable(): void {
-    if (!this.isDevelopmentMode) {
+  async getProfile(userId: string): Promise<UserProfile> {
+    const result = await this.database.query<UserProfile>(
+      `SELECT id, phone, email, full_name, role, preferred_lang, is_active, created_at
+       FROM public.users WHERE id = $1`,
+      [userId],
+    );
+    const profile = result.rows[0];
+    if (!profile) {
+      throw new NotFoundException('User profile not found.');
+    }
+    return profile;
+  }
+
+  private usesStatelessOtpBypass(): boolean {
+    return this.isProductionMode && this.isOtpBypassEnabled;
+  }
+
+  private assertOtpDeliveryAvailable(phone: string): void {
+    if (!this.isOtpBypassEnabled) {
       throw new ServiceUnavailableException(
         'OTP delivery is not configured for this environment.',
+      );
+    }
+    if (this.usesStatelessOtpBypass() && !this.allowedOtpPhones.has(phone)) {
+      throw new ForbiddenException(
+        'Development OTP bypass is limited to configured test phone numbers.',
       );
     }
   }

@@ -20,7 +20,7 @@ export class DatabaseService implements OnApplicationShutdown {
   constructor(configService: ConfigService) {
     const connectionString = configService.get<string>('DATABASE_URL');
     if (!connectionString) {
-      throw new Error('DATABASE_URL is missing from the repository-root .env file.');
+      throw new Error('DATABASE_URL environment variable is required.');
     }
 
     this.pool = new Pool({

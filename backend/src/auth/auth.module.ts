@@ -8,6 +8,7 @@ import { AuthService } from './auth.service.js';
 import { AdminOnlyGuard } from './admin-only.guard.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { JwtStrategy } from './jwt.strategy.js';
+import { UsersController } from './users.controller.js';
 
 @Module({
   imports: [
@@ -19,7 +20,7 @@ import { JwtStrategy } from './jwt.strategy.js';
         const secret = configService.get<string>('JWT_SECRET');
         if (!secret) {
           throw new Error(
-            'JWT_SECRET is missing from the repository-root .env file.',
+            'JWT_SECRET environment variable is required.',
           );
         }
 
@@ -30,7 +31,7 @@ import { JwtStrategy } from './jwt.strategy.js';
       },
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, UsersController],
   providers: [AuthService, AdminOnlyGuard, JwtAuthGuard, JwtStrategy],
   exports: [AdminOnlyGuard, JwtAuthGuard],
 })

@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 
 function getApiUrl() {
-  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
-  const hostname = typeof window === "undefined" ? "localhost" : window.location.hostname;
-  const protocol = typeof window === "undefined" ? "http:" : window.location.protocol;
-  return `${protocol}//${hostname}:3000`;
+  const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configuredUrl) return configuredUrl.replace(/\/+$/, "");
+  if (process.env.NODE_ENV === "development") return "http://localhost:3000";
+  return "/api";
 }
 
 function getDeviceLocation(): Promise<{ lat: number; lng: number }> {

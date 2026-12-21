@@ -9,10 +9,10 @@ import {
 } from "react";
 
 function getApiUrl() {
-  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
-  const hostname = typeof window === "undefined" ? "localhost" : window.location.hostname;
-  const protocol = typeof window === "undefined" ? "http:" : window.location.protocol;
-  return `${protocol}//${hostname}:3000`;
+  const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configuredUrl) return configuredUrl.replace(/\/+$/, "");
+  if (process.env.NODE_ENV === "development") return "http://localhost:3000";
+  return "/api";
 }
 const sessionSubscribers = new Set<() => void>();
 
@@ -1475,7 +1475,7 @@ export default function Home() {
         <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-5 text-xs text-slate-600">
           <span>ALYANI SERVICES · PAKISTAN OPERATIONS</span>
           <span>
-            Connected to {process.env.NEXT_PUBLIC_API_URL ?? "this host:3000"}
+            Connected to {process.env.NEXT_PUBLIC_API_URL ?? "/api"}
           </span>
         </footer>
       </div>

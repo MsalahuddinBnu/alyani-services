@@ -18,6 +18,7 @@ let CategoriesService = class CategoriesService {
         const result = await this.database.query(`SELECT id, slug, name_en, name_ur, pricing_mode, base_visit_fee_pkr,
               is_active
        FROM public.service_categories
+       WHERE is_active = TRUE
        ORDER BY id ASC`);
         return result.rows.map((category) => ({
             ...category,

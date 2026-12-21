@@ -18,11 +18,13 @@ The mobile app's `/auth/dev-login` fallback is available only when
 the admin-only OTP flow; OTP endpoints reject customer/provider requests.
 Configure real admin OTP delivery before enabling admin OTP in production.
 
-Apply `infra/migrations/005_provider_onboarding.sql` and
-`infra/migrations/006_commission_enforcement.sql` before deploying this version.
-Migration 006 adds platform and provider commission limits and the picked-customer
-counter. `GET /categories` returns all `service_categories` rows, including
-inactive categories, and the admin category endpoint also returns every row.
+Apply `infra/migrations/005_provider_onboarding.sql`,
+`infra/migrations/006_commission_enforcement.sql`, and
+`infra/migrations/007_activate_service_categories.sql` before deploying this
+version. Migration 006 adds platform and provider commission limits and the
+picked-customer counter. Migration 007 ensures all 17 service categories are
+present and active. `GET /categories` returns every active row, while the admin
+category endpoint also returns inactive rows for management.
 
 Deploy `admin-web` and `mobile-app` as independent Next.js frontends. Set
 `NEXT_PUBLIC_API_URL` in each frontend's environment to the full deployed

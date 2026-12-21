@@ -13,11 +13,12 @@ npm run dev
 ```
 
 The app runs at [http://localhost:3002](http://localhost:3002) and calls the
-NestJS API at `NEXT_PUBLIC_API_URL` (default `http://localhost:3000` in
-development). Set this variable to the deployed backend's base URL in the
-mobile app's Vercel environment; the frontend does not bundle or proxy the
-backend. On a physical Android device, set the API URL to a host reachable
-from the device and allow the app origin in backend CORS.
+NestJS API at `NEXT_PUBLIC_API_URL`. Copying `.env.example` sets the local API
+to `http://localhost:3000`; when the variable is missing, the app defaults to
+`https://alyani-backend.vercel.app/api`. You can override it in the mobile
+app's Vercel environment; the frontend does not bundle or proxy the backend.
+On a physical Android device, set the API URL to a host reachable from the
+device and allow the app origin in backend CORS.
 
 Set `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in `.env.local` to the Google OAuth web
 client ID. Set the same value as `GOOGLE_CLIENT_ID` in the backend environment;
@@ -42,6 +43,8 @@ launch. Acceptance immediately records commission and increments the provider's
 picked-customer count. Providers who reach an enabled commission limit must
 settle their balance and wait for an admin to explicitly unblock them.
 
-Apply `infra/migrations/005_provider_onboarding.sql` and
-`infra/migrations/006_commission_enforcement.sql` before deploying the new
-backend and mobile app versions.
+Apply `infra/migrations/005_provider_onboarding.sql`,
+`infra/migrations/006_commission_enforcement.sql`, and
+`infra/migrations/007_activate_service_categories.sql` before deploying the
+new backend and mobile app versions. The category migration ensures all 17
+categories are active, so they remain bookable even when no providers are nearby.

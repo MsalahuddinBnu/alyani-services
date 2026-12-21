@@ -6,8 +6,7 @@ import { GoogleLogin } from "@react-oauth/google";
 function getApiUrl() {
   const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
   if (configuredUrl) return configuredUrl.replace(/\/+$/, "");
-  if (process.env.NODE_ENV === "development") return "http://localhost:3000";
-  throw new Error("NEXT_PUBLIC_API_URL must be set to the NestJS API URL.");
+  return "https://alyani-backend.vercel.app/api";
 }
 
 function getDeviceLocation(): Promise<{ lat: number; lng: number }> {
@@ -589,9 +588,8 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const t = text[language];
   const homeCategories = categories;
-  const bookableCategories = categories.filter((category) => category.is_active);
-  const defaultOnboardingCategory =
-    categories.find((category) => category.is_active) ?? categories[0];
+  const bookableCategories = categories;
+  const defaultOnboardingCategory = categories[0];
   const selectedOnboardingCategoryId =
     onboardingCategoryId ||
     (defaultOnboardingCategory ? String(defaultOnboardingCategory.id) : "");
@@ -1173,6 +1171,10 @@ export default function Home() {
     if (nextTab === "jobs") void loadAvailableJobs();
   }
 
+  function navigateBack() {
+    navigate(role === "customer" ? "home" : "dashboard");
+  }
+
   const navItems: { id: Tab; label: string; icon: string }[] =
     role === "customer"
       ? [
@@ -1279,8 +1281,18 @@ export default function Home() {
         dir={language === "ur" ? "rtl" : "ltr"}
       >
         <section className="relative z-10 w-full max-w-lg rounded-[2rem] border border-white/10 bg-[#0A1424]/95 p-6 shadow-2xl shadow-black/30 sm:p-8">
-          <div className="mb-7 flex items-center justify-between">
-            <Brand />
+          <div className="mb-7 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                aria-label="Back to role selection"
+                className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300"
+                onClick={() => void signOut()}
+                type="button"
+              >
+                ← Back
+              </button>
+              <Brand />
+            </div>
             <LanguageToggle language={language} onChange={setLanguage} />
           </div>
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#00F5D4]">
@@ -1391,7 +1403,19 @@ export default function Home() {
     >
       <header className="sticky top-0 z-20 border-b border-white/[0.07] bg-[#060D1A]/95 px-4 py-3 backdrop-blur-xl">
         <div className="mx-auto flex max-w-lg items-center justify-between">
-          <Brand compact />
+          <div className="flex items-center gap-2">
+            {tab !== (role === "customer" ? "home" : "dashboard") && (
+              <button
+                aria-label="Back to home"
+                className="rounded-lg border border-white/10 px-3 py-2 text-sm font-semibold text-slate-300"
+                onClick={navigateBack}
+                type="button"
+              >
+                ← Back
+              </button>
+            )}
+            <Brand compact />
+          </div>
           <div className="flex items-center gap-2">
             {installPrompt && (
               <button

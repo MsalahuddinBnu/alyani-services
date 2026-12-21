@@ -8,13 +8,22 @@ export interface CompletedBooking {
     category_id: number;
     agreed_price_pkr: string;
 }
+export interface AcceptedBooking {
+    id: string;
+    provider_id: string;
+    category_id: number;
+    offered_amount_pkr: number;
+}
 export declare class WalletService {
     private readonly database;
     constructor(database: DatabaseService);
+    recordAcceptedBooking(client: PoolClient, booking: AcceptedBooking): Promise<void>;
     recordCompletedBooking(client: PoolClient, booking: CompletedBooking): Promise<void>;
     getMyWallet(user: AuthenticatedUser): Promise<{
         wallet_balance_pkr: number;
-        credit_limit_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
         is_locked: boolean;
         is_online: boolean;
         ledger: {
@@ -29,7 +38,9 @@ export declare class WalletService {
     }>;
     settle(user: AuthenticatedUser, payment: SettleWalletDto): Promise<{
         wallet_balance_pkr: number;
-        credit_limit_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
         is_locked: boolean;
         is_online: boolean;
         ledger_entry: {
@@ -44,7 +55,9 @@ export declare class WalletService {
     }>;
     settleProvider(providerId: string, payment: SettleWalletDto): Promise<{
         wallet_balance_pkr: number;
-        credit_limit_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
         is_locked: boolean;
         is_online: boolean;
         ledger_entry: {
@@ -57,5 +70,6 @@ export declare class WalletService {
             created_at: Date;
         };
     }>;
+    private addCommissionBalance;
     private assertProvider;
 }

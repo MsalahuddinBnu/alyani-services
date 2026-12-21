@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { Viewport } from "next";
 import "./globals.css";
+import GoogleAuthProvider from "./google-auth-provider";
 
 export const metadata: Metadata = {
   title: "Alyani Services",
@@ -27,7 +28,9 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-full">{children}</body>
+      <body className="min-h-full">
+        <GoogleAuthProvider>{children}</GoogleAuthProvider>
+      </body>
     </html>
   );
 }

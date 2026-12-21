@@ -52,7 +52,7 @@ __decorate([
 __decorate([
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 }),
-    Min(0.01),
+    Min(0),
     __metadata("design:type", Number)
 ], CreateBookingDto.prototype, "offered_price_pkr", void 0);
 //# sourceMappingURL=create-booking.dto.js.map

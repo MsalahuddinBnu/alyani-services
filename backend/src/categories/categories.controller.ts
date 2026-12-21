@@ -6,7 +6,7 @@ export class CategoriesController {
   constructor(private readonly categoriesService: CategoriesService) {}
 
   @Get()
-  findActive() {
-    return this.categoriesService.findActive();
+  findAll() {
+    return this.categoriesService.findAll();
   }
 }

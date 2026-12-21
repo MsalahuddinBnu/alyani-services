@@ -39,6 +39,6 @@ export class CreateBookingDto {
 
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })
-  @Min(0.01)
+  @Min(0)
   offered_price_pkr!: number;
 }

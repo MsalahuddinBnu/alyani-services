@@ -9,6 +9,7 @@ import { AdminOnlyGuard } from './admin-only.guard.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { JwtStrategy } from './jwt.strategy.js';
 import { UsersController } from './users.controller.js';
+import { GoogleTokenVerifier } from './google-token-verifier.js';
 
 @Module({
   imports: [
@@ -32,7 +33,13 @@ import { UsersController } from './users.controller.js';
     }),
   ],
   controllers: [AuthController, UsersController],
-  providers: [AuthService, AdminOnlyGuard, JwtAuthGuard, JwtStrategy],
+  providers: [
+    AuthService,
+    GoogleTokenVerifier,
+    AdminOnlyGuard,
+    JwtAuthGuard,
+    JwtStrategy,
+  ],
   exports: [AdminOnlyGuard, JwtAuthGuard],
 })
 export class AuthModule {}

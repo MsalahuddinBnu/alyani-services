@@ -55,11 +55,11 @@ type AdminCategory = {
 type PendingKyc = {
   id: string;
   user_id: string;
-  phone: string;
+  phone: string | null;
   full_name: string;
+  city: string | null;
+  category_name: string | null;
   cnic_number: string | null;
-  doc_or_issue_type: string;
-  storage_path: string | null;
   status: string;
   created_at: string;
 };
@@ -67,12 +67,22 @@ type PendingKyc = {
 type AdminProvider = {
   user_id: string;
   full_name: string;
-  phone: string;
+  phone: string | null;
   wallet_balance_pkr: number;
-  credit_limit_pkr: number;
+  picked_customers_count: number;
+  commission_block_limit_pkr: number | null;
+  commission_block_limit_picked_count: number | null;
+  commission_block_limit_pkr_override: number | null;
+  commission_block_limit_picked_count_override: number | null;
   is_verified: boolean;
   is_locked: boolean;
   is_online: boolean;
+};
+
+type CommissionSettings = {
+  commission_block_limit_pkr: number | null;
+  commission_block_limit_picked_count: number | null;
+  flat_lead_fee_pkr: number;
 };
 
 type AdminBooking = {
@@ -108,7 +118,15 @@ type CategoryEdit = {
   commission_rate_pct: string;
   base_visit_fee_pkr: string;
 };
-type ProviderEdit = { credit_limit_pkr: string };
+type CommissionSettingsEdit = {
+  commission_block_limit_pkr: string;
+  commission_block_limit_picked_count: string;
+  flat_lead_fee_pkr: string;
+};
+type ProviderEdit = {
+  commission_block_limit_pkr: string;
+  commission_block_limit_picked_count: string;
+};
 type SettlementEdit = {
   amount_pkr: string;
   payment_method: "jazzcash" | "easypaisa";
@@ -413,7 +431,10 @@ export default function Home() {
   );
   const [reloadVersion, setReloadVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<DashboardTab>("kyc");
+  const [devAuthBypassAvailable, setDevAuthBypassAvailable] = useState(false);
   const [categories, setCategories] = useState<AdminCategory[]>([]);
+  const [commissionSettingsEdit, setCommissionSettingsEdit] =
+    useState<CommissionSettingsEdit | null>(null);
   const [pendingKyc, setPendingKyc] = useState<PendingKyc[]>([]);
   const [providers, setProviders] = useState<AdminProvider[]>([]);
   const [bookings, setBookings] = useState<AdminBooking[]>([]);
@@ -436,6 +457,7 @@ export default function Home() {
     window.sessionStorage.removeItem("alyani-admin-phone");
     notifySessionSubscribers();
     setCategories([]);
+    setCommissionSettingsEdit(null);
     setPendingKyc([]);
     setProviders([]);
     setBookings([]);
@@ -450,6 +472,20 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    void apiRequest<{ dev_auth_bypass: boolean }>("/auth/options")
+      .then((options) => {
+        if (!cancelled) setDevAuthBypassAvailable(options.dev_auth_bypass);
+      })
+      .catch((optionsError: unknown) => {
+        console.error("Could not load authentication options.", optionsError);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!token) return;
     let cancelled = false;
     const refresh = async () => {
@@ -458,15 +494,29 @@ export default function Home() {
       setLoadingData(true);
       setError("");
       try {
-        const [nextCategories, nextKyc, nextProviders, nextBookings] =
-          await Promise.all([
+        const [
+          nextCategories,
+          nextKyc,
+          nextProviders,
+          nextBookings,
+          nextCommissionSettings,
+        ] = await Promise.all([
           apiRequest<AdminCategory[]>("/admin/categories", token),
           apiRequest<PendingKyc[]>("/admin/kyc/pending", token),
           apiRequest<AdminProvider[]>("/admin/providers", token),
           apiRequest<AdminBooking[]>("/admin/bookings", token),
+          apiRequest<CommissionSettings>("/admin/commission-settings", token),
         ]);
         if (cancelled) return;
         setCategories(nextCategories);
+        setCommissionSettingsEdit({
+          commission_block_limit_pkr:
+            nextCommissionSettings.commission_block_limit_pkr?.toString() ?? "",
+          commission_block_limit_picked_count:
+            nextCommissionSettings.commission_block_limit_picked_count?.toString() ??
+            "",
+          flat_lead_fee_pkr: String(nextCommissionSettings.flat_lead_fee_pkr),
+        });
         setPendingKyc(nextKyc);
         setProviders(nextProviders);
         setBookings(nextBookings);
@@ -485,7 +535,14 @@ export default function Home() {
           Object.fromEntries(
             nextProviders.map((provider) => [
               provider.user_id,
-              { credit_limit_pkr: String(provider.credit_limit_pkr) },
+              {
+                commission_block_limit_pkr:
+                  provider.commission_block_limit_pkr_override?.toString() ??
+                  "",
+                commission_block_limit_picked_count:
+                  provider.commission_block_limit_picked_count_override?.toString() ??
+                  "",
+              },
             ]),
           ),
         );
@@ -604,6 +661,10 @@ export default function Home() {
   }
 
   async function quickDevLogin() {
+    if (!devAuthBypassAvailable) {
+      setError("Development authentication is not enabled.");
+      return;
+    }
     const devPhone =
       phone.trim() || process.env.NEXT_PUBLIC_DEV_ADMIN_PHONE?.trim() || "";
     if (!devPhone) {
@@ -679,31 +740,60 @@ export default function Home() {
         },
       );
       setReloadVersion((version) => version + 1);
-    }, "Category pricing saved.");
+    }, "Category pricing saved for newly accepted bookings.");
   }
 
-  async function saveCreditLimit(providerId: string) {
+  async function saveCommissionSettings() {
+    const edit = commissionSettingsEdit;
+    if (!edit) return;
+    await runAction(async () => {
+      await apiRequest("/admin/commission-settings", token ?? undefined, {
+        method: "PATCH",
+        body: JSON.stringify({
+          commission_block_limit_pkr:
+            edit.commission_block_limit_pkr.trim() === ""
+              ? null
+              : Number(edit.commission_block_limit_pkr),
+          commission_block_limit_picked_count:
+            edit.commission_block_limit_picked_count.trim() === ""
+              ? null
+              : Number(edit.commission_block_limit_picked_count),
+          flat_lead_fee_pkr: Number(edit.flat_lead_fee_pkr),
+        }),
+      });
+      setReloadVersion((version) => version + 1);
+    }, "Global commission limits and lead fee saved.");
+  }
+
+  async function saveProviderCommissionLimits(providerId: string) {
     const edit = providerEdits[providerId];
     if (!edit) return;
     await runAction(async () => {
       await apiRequest(
-        `/admin/providers/${providerId}/credit-limit`,
+        `/admin/providers/${providerId}/commission-limits`,
         token ?? undefined,
         {
           method: "PATCH",
           body: JSON.stringify({
-            credit_limit_pkr: Number(edit.credit_limit_pkr),
+            commission_block_limit_pkr:
+              edit.commission_block_limit_pkr.trim() === ""
+                ? null
+                : Number(edit.commission_block_limit_pkr),
+            commission_block_limit_picked_count:
+              edit.commission_block_limit_picked_count.trim() === ""
+                ? null
+                : Number(edit.commission_block_limit_picked_count),
           }),
         },
       );
       setReloadVersion((version) => version + 1);
-    }, "Provider credit limit updated.");
+    }, "Provider commission limits saved.");
   }
 
   async function toggleProviderLock(provider: AdminProvider) {
     await runAction(async () => {
       await apiRequest(
-        `/admin/providers/${provider.user_id}/credit-limit`,
+        `/admin/providers/${provider.user_id}/commission-limits`,
         token ?? undefined,
         {
           method: "PATCH",
@@ -821,28 +911,32 @@ export default function Home() {
             >
               {busy ? "Signing in..." : "Sign in"}
             </button>
-            <div className="relative py-1">
-              <div className="absolute inset-0 flex items-center">
-                <span className="w-full border-t border-white/[0.08]" />
-              </div>
-              <div className="relative flex justify-center">
-                <span className="bg-[#0A1424] px-3 text-[11px] uppercase tracking-[0.18em] text-slate-600">
-                  Development
-                </span>
-              </div>
-            </div>
-            <button
-              className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
-              disabled={busy}
-              onClick={quickDevLogin}
-              type="button"
-            >
-              Quick Dev Admin Login
-            </button>
-            <p className="text-center text-xs leading-5 text-slate-500">
-              Dev OTP is <span className="font-semibold text-slate-300">123456</span>.
-              The phone must already be provisioned as an admin.
-            </p>
+            {devAuthBypassAvailable && (
+              <>
+                <div className="relative py-1">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t border-white/[0.08]" />
+                  </div>
+                  <div className="relative flex justify-center">
+                    <span className="bg-[#0A1424] px-3 text-[11px] uppercase tracking-[0.18em] text-slate-600">
+                      Development
+                    </span>
+                  </div>
+                </div>
+                <button
+                  className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
+                  disabled={busy}
+                  onClick={quickDevLogin}
+                  type="button"
+                >
+                  Quick Dev Admin Login
+                </button>
+                <p className="text-center text-xs leading-5 text-slate-500">
+                  Dev OTP is <span className="font-semibold text-slate-300">123456</span>.
+                  The phone must already be provisioned as an admin.
+                </p>
+              </>
+            )}
             {error && (
               <p
                 className="rounded-xl border border-rose-400/20 bg-rose-400/[0.07] px-4 py-3 text-sm leading-5 text-rose-200"
@@ -1028,8 +1122,8 @@ export default function Home() {
                       <thead className="bg-white/[0.025] text-xs uppercase tracking-wider text-slate-500">
                         <tr>
                           <th className="px-6 py-4 font-medium">Provider</th>
+                          <th className="px-6 py-4 font-medium">City / service</th>
                           <th className="px-6 py-4 font-medium">CNIC</th>
-                          <th className="px-6 py-4 font-medium">Document</th>
                           <th className="px-6 py-4 font-medium">Submitted</th>
                           <th className="px-6 py-4 text-right font-medium">Decision</th>
                         </tr>
@@ -1042,23 +1136,17 @@ export default function Home() {
                                 {record.full_name}
                               </p>
                               <p className="mt-1 text-xs text-slate-500">
-                                {record.phone}
+                                {record.phone ?? "Phone not submitted"}
+                              </p>
+                            </td>
+                            <td className="px-6 py-4 text-slate-300">
+                              <p>{record.city ?? "City not provided"}</p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                {record.category_name ?? "Service not selected"}
                               </p>
                             </td>
                             <td className="px-6 py-4 font-mono text-slate-300">
                               {record.cnic_number || "Not provided"}
-                            </td>
-                            <td className="px-6 py-4">
-                              {record.storage_path ? (
-                                <span className="max-w-[200px] truncate text-slate-300" title={record.storage_path}>
-                                  {record.storage_path}
-                                </span>
-                              ) : (
-                                <span className="text-slate-600">No file path</span>
-                              )}
-                              <p className="mt-1 text-xs text-slate-500">
-                                {record.doc_or_issue_type}
-                              </p>
                             </td>
                             <td className="px-6 py-4 text-slate-400">
                               {new Date(record.created_at).toLocaleDateString()}
@@ -1104,7 +1192,96 @@ export default function Home() {
                     </h1>
                   </div>
                   <p className="text-sm text-slate-500">
-                    Changes apply to subsequent booking completions.
+                    Category rates are charged when a provider accepts a request.
+                  </p>
+                </div>
+                <div className="m-4 grid gap-4 rounded-2xl border border-[#00F5D4]/15 bg-[#00F5D4]/[0.04] p-5 sm:m-6 sm:grid-cols-2 lg:grid-cols-4">
+                  <label>
+                    <span className="mb-2 block text-xs font-medium text-slate-400">
+                      Global unpaid commission limit (PKR)
+                    </span>
+                    <input
+                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      min="0.01"
+                      onChange={(event) =>
+                        setCommissionSettingsEdit((current) =>
+                          current
+                            ? {
+                                ...current,
+                                commission_block_limit_pkr: event.target.value,
+                              }
+                            : current,
+                        )
+                      }
+                      placeholder="Disabled"
+                      step="0.01"
+                      type="number"
+                      value={commissionSettingsEdit?.commission_block_limit_pkr ?? ""}
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-2 block text-xs font-medium text-slate-400">
+                      Global picked-customer limit
+                    </span>
+                    <input
+                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      min="1"
+                      onChange={(event) =>
+                        setCommissionSettingsEdit((current) =>
+                          current
+                            ? {
+                                ...current,
+                                commission_block_limit_picked_count:
+                                  event.target.value,
+                              }
+                            : current,
+                        )
+                      }
+                      placeholder="Disabled"
+                      step="1"
+                      type="number"
+                      value={
+                        commissionSettingsEdit?.commission_block_limit_picked_count ??
+                        ""
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-2 block text-xs font-medium text-slate-400">
+                      Flat lead fee when request amount is 0 (PKR)
+                    </span>
+                    <input
+                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      min="0"
+                      onChange={(event) =>
+                        setCommissionSettingsEdit((current) =>
+                          current
+                            ? {
+                                ...current,
+                                flat_lead_fee_pkr: event.target.value,
+                              }
+                            : current,
+                        )
+                      }
+                      step="0.01"
+                      type="number"
+                      value={commissionSettingsEdit?.flat_lead_fee_pkr ?? ""}
+                    />
+                  </label>
+                  <div className="flex items-end">
+                    <button
+                      className="w-full rounded-xl bg-[#00F5D4] px-4 py-2.5 text-sm font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                      disabled={busy || !commissionSettingsEdit}
+                      onClick={() => void saveCommissionSettings()}
+                      type="button"
+                    >
+                      Save global rules
+                    </button>
+                  </div>
+                  <p className="text-xs leading-5 text-slate-500 sm:col-span-2 lg:col-span-4">
+                    Leave a limit empty to disable it. Either configured limit
+                    suspends a provider when reached. Providers may override
+                    these defaults below.
                   </p>
                 </div>
                 <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-2">
@@ -1299,7 +1476,8 @@ export default function Home() {
                     </h1>
                   </div>
                   <p className="text-sm text-slate-500">
-                    Adjust credit exposure, account access, and settlements.
+                    Review outstanding commission, set provider overrides, record
+                    payment, then explicitly unblock accounts.
                   </p>
                 </div>
                 {providers.length === 0 ? (
@@ -1324,7 +1502,7 @@ export default function Home() {
                                 {provider.full_name}
                               </h2>
                               <p className="mt-1 text-sm text-slate-500">
-                                {provider.phone}
+                                {provider.phone ?? "Phone not submitted"}
                               </p>
                               <div className="mt-3 flex flex-wrap gap-2">
                                 {statusPill(provider.is_verified, "Verified", "Unverified")}
@@ -1343,19 +1521,22 @@ export default function Home() {
                               </div>
                               <div>
                                 <p className="text-[11px] uppercase tracking-wider text-slate-500">
-                                  Credit limit
+                                  Picked customers
                                 </p>
                                 <p className="mt-1 font-semibold text-slate-200">
-                                  {formatPkr(provider.credit_limit_pkr)}
+                                  {provider.picked_customers_count}
+                                  {provider.commission_block_limit_picked_count
+                                    ? ` / ${provider.commission_block_limit_picked_count}`
+                                    : ""}
                                 </p>
                               </div>
                             </div>
                           </div>
 
-                          <div className="mt-5 grid gap-4 rounded-xl border border-white/[0.07] bg-[#060D1A]/55 p-4 lg:grid-cols-[minmax(190px,0.8fr)_auto_minmax(420px,1.5fr)] lg:items-end">
+                          <div className="mt-5 grid gap-4 rounded-xl border border-white/[0.07] bg-[#060D1A]/55 p-4 lg:grid-cols-[minmax(150px,0.8fr)_minmax(150px,0.8fr)_auto_minmax(420px,1.5fr)] lg:items-end">
                             <label>
                               <span className="mb-2 block text-xs font-medium text-slate-400">
-                                Credit limit (PKR)
+                                PKR block limit override
                               </span>
                               <input
                                 className="w-full rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
@@ -1364,23 +1545,68 @@ export default function Home() {
                                   setProviderEdits((current) => ({
                                     ...current,
                                     [provider.user_id]: {
-                                      credit_limit_pkr: event.target.value,
+                                      ...current[provider.user_id],
+                                      commission_block_limit_pkr:
+                                        event.target.value,
                                     },
                                   }))
                                 }
+                                placeholder={
+                                  provider.commission_block_limit_pkr === null
+                                    ? "Disabled globally"
+                                    : `Global: ${formatPkr(provider.commission_block_limit_pkr)}`
+                                }
                                 step="0.01"
                                 type="number"
-                                value={edit?.credit_limit_pkr ?? ""}
+                                value={edit?.commission_block_limit_pkr ?? ""}
                               />
+                              <span className="mt-1 block text-[11px] text-slate-500">
+                                Blank inherits the global limit.
+                              </span>
                             </label>
-                            <div className="flex gap-2">
+                            <label>
+                              <span className="mb-2 block text-xs font-medium text-slate-400">
+                                Picked-customer limit override
+                              </span>
+                              <input
+                                className="w-full rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                min="1"
+                                onChange={(event) =>
+                                  setProviderEdits((current) => ({
+                                    ...current,
+                                    [provider.user_id]: {
+                                      ...current[provider.user_id],
+                                      commission_block_limit_picked_count:
+                                        event.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder={
+                                  provider.commission_block_limit_picked_count ===
+                                  null
+                                    ? "Disabled globally"
+                                    : `Global: ${provider.commission_block_limit_picked_count}`
+                                }
+                                step="1"
+                                type="number"
+                                value={
+                                  edit?.commission_block_limit_picked_count ?? ""
+                                }
+                              />
+                              <span className="mt-1 block text-[11px] text-slate-500">
+                                Blank inherits the global limit.
+                              </span>
+                            </label>
+                            <div className="flex flex-wrap gap-2">
                               <button
                                 className="rounded-lg border border-white/10 px-3 py-2.5 text-xs font-semibold text-slate-300 transition hover:border-white/20 disabled:opacity-50"
                                 disabled={busy || !edit}
-                                onClick={() => void saveCreditLimit(provider.user_id)}
+                                onClick={() =>
+                                  void saveProviderCommissionLimits(provider.user_id)
+                                }
                                 type="button"
                               >
-                                Save limit
+                                Save limits
                               </button>
                               <button
                                 className={`rounded-lg px-3 py-2.5 text-xs font-bold transition disabled:opacity-50 ${
@@ -1388,11 +1614,17 @@ export default function Home() {
                                     ? "bg-[#00F5D4] text-[#04101C] hover:bg-[#50ffe5]"
                                     : "border border-rose-300/20 text-rose-200 hover:bg-rose-300/10"
                                 }`}
-                                disabled={busy}
+                                disabled={
+                                  busy ||
+                                  (provider.is_locked &&
+                                    provider.wallet_balance_pkr > 0)
+                                }
                                 onClick={() => void toggleProviderLock(provider)}
                                 type="button"
                               >
-                                {provider.is_locked ? "Unlock" : "Lock"}
+                                {provider.is_locked
+                                  ? "Unblock & reset count"
+                                  : "Lock"}
                               </button>
                             </div>
                             <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(130px,1fr)_auto]">

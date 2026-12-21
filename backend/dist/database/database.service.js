@@ -17,7 +17,7 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     constructor(configService) {
         const connectionString = configService.get('DATABASE_URL');
         if (!connectionString) {
-            throw new Error('DATABASE_URL is missing from the repository-root .env file.');
+            throw new Error('DATABASE_URL environment variable is required.');
         }
         this.pool = new Pool({
             connectionString,

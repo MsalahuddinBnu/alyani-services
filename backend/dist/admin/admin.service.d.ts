@@ -3,17 +3,18 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type { ReviewKycDto } from './dto/review-kyc.dto.js';
 import type { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
-import type { UpdateProviderCreditLimitDto } from './dto/update-provider-credit-limit.dto.js';
+import type { UpdateCommissionSettingsDto } from './dto/update-commission-settings.dto.js';
+import type { UpdateProviderCommissionLimitsDto } from './dto/update-provider-commission-limits.dto.js';
 import { WalletService } from '../wallet/wallet.service.js';
 import type { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 export interface PendingKycRow extends QueryResultRow {
     id: string;
     user_id: string;
-    phone: string;
+    phone: string | null;
     full_name: string;
+    city: string | null;
+    category_name: string | null;
     cnic_number: string | null;
-    doc_or_issue_type: string;
-    storage_path: string | null;
     status: string;
     created_at: Date;
 }
@@ -34,10 +35,14 @@ export declare class AdminService {
     }[]>;
     getProviders(): Promise<{
         wallet_balance_pkr: number;
-        credit_limit_pkr: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_pkr_override: number | null;
         user_id: string;
         full_name: string;
-        phone: string;
+        phone: string | null;
+        picked_customers_count: number;
+        commission_block_limit_picked_count: number | null;
+        commission_block_limit_picked_count_override: number | null;
         is_verified: boolean;
         is_locked: boolean;
         is_online: boolean;
@@ -58,7 +63,9 @@ export declare class AdminService {
     }[]>;
     settleProvider(userId: string, payment: SettleWalletDto): Promise<{
         wallet_balance_pkr: number;
-        credit_limit_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
         is_locked: boolean;
         is_online: boolean;
         ledger_entry: {
@@ -76,13 +83,17 @@ export declare class AdminService {
         base_visit_fee_pkr: number;
         id: number;
     }>;
-    updateProviderCreditLimit(userId: string, update: UpdateProviderCreditLimitDto): Promise<{
-        credit_limit_pkr: number;
-        wallet_balance_pkr: number;
-        user_id: string;
-        is_locked: boolean;
-        is_online: boolean;
+    getCommissionSettings(): Promise<{
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
+        flat_lead_fee_pkr: number;
     }>;
+    updateCommissionSettings(update: UpdateCommissionSettingsDto): Promise<{
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
+        flat_lead_fee_pkr: number;
+    }>;
+    updateProviderCommissionLimits(userId: string, update: UpdateProviderCommissionLimitsDto): Promise<any>;
     getPendingKyc(): Promise<PendingKycRow[]>;
     reviewKyc(recordId: string, review: ReviewKycDto): Promise<{
         is_verified: boolean;

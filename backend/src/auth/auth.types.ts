@@ -6,12 +6,12 @@ export enum AuthRole {
 
 export interface AuthenticatedUser {
   id: string;
-  phone: string;
+  phone: string | null;
   role: AuthRole;
 }
 
 export interface AuthTokenPayload {
   sub: string;
-  phone: string;
+  phone: string | null;
   role: AuthRole;
 }

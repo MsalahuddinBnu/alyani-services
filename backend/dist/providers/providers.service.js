@@ -7,18 +7,27 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from '../auth/auth.types.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+function isUniqueViolation(error) {
+    return (typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505');
+}
 let ProvidersService = class ProvidersService {
     database;
-    constructor(database) {
+    notifications;
+    constructor(database, notifications) {
         this.database = database;
+        this.notifications = notifications;
     }
     async getMyStatus(user) {
         this.assertProvider(user);
         const [profileResult, categoryResult] = await Promise.all([
-            this.database.query(`SELECT is_online, is_verified, is_locked,
+            this.database.query(`SELECT is_online, is_verified, is_locked, onboarding_complete, city,
                 ST_Y(current_location::geometry) AS lat,
                 ST_X(current_location::geometry) AS lng
          FROM public.provider_profiles
@@ -36,11 +45,86 @@ let ProvidersService = class ProvidersService {
             is_online: profile.is_online,
             is_verified: profile.is_verified,
             is_locked: profile.is_locked,
+            onboarding_complete: profile.onboarding_complete,
+            city: profile.city,
             current_location: profile.lat === null || profile.lng === null
                 ? null
                 : { lat: Number(profile.lat), lng: Number(profile.lng) },
             category_ids: categoryResult.rows.map((category) => category.id),
         };
+    }
+    async completeOnboarding(user, onboarding) {
+        this.assertProvider(user);
+        const phone = onboarding.phone.trim();
+        const fullName = onboarding.full_name.trim();
+        const city = onboarding.city.trim();
+        const cnicNumber = onboarding.cnic_number;
+        if (fullName.length < 2 || city.length < 2) {
+            throw new BadRequestException('Full name and city must each contain at least two non-space characters.');
+        }
+        try {
+            return await this.database.transaction(async (client) => {
+                const categoryResult = await client.query(`SELECT id FROM public.service_categories WHERE id = $1`, [onboarding.category_id]);
+                if (!categoryResult.rows[0]) {
+                    throw new BadRequestException('Select a valid service category.');
+                }
+                const phoneOwner = await client.query(`SELECT id FROM public.users WHERE phone = $1 AND id <> $2`, [phone, user.id]);
+                if (phoneOwner.rows[0]) {
+                    throw new BadRequestException('This phone number is already registered to another account.');
+                }
+                const cnicOwner = await client.query(`SELECT user_id AS id
+           FROM public.provider_profiles
+           WHERE cnic_number = $1 AND user_id <> $2`, [cnicNumber, user.id]);
+                if (cnicOwner.rows[0]) {
+                    throw new BadRequestException('This CNIC number is already registered to another provider.');
+                }
+                const userResult = await client.query(`UPDATE public.users
+           SET phone = $2, full_name = $3
+           WHERE id = $1 AND role = 'provider'
+           RETURNING id`, [user.id, phone, fullName]);
+                if (!userResult.rows[0]) {
+                    throw new NotFoundException('Provider account was not found.');
+                }
+                const profileResult = await client.query(`UPDATE public.provider_profiles
+           SET city = $2, cnic_number = $3, onboarding_complete = TRUE,
+               is_verified = FALSE, is_online = FALSE, updated_at = NOW()
+           WHERE user_id = $1
+           RETURNING is_online, is_verified, is_locked, onboarding_complete,
+                     city, NULL::double precision AS lat,
+                     NULL::double precision AS lng`, [user.id, city, cnicNumber]);
+                if (!profileResult.rows[0]) {
+                    throw new NotFoundException('Provider profile was not found.');
+                }
+                await client.query(`DELETE FROM public.provider_services WHERE provider_id = $1`, [user.id]);
+                await client.query(`INSERT INTO public.provider_services (provider_id, category_id)
+           VALUES ($1, $2)`, [user.id, onboarding.category_id]);
+                await client.query(`UPDATE public.kyc_and_disputes
+           SET status = 'superseded'
+           WHERE user_id = $1 AND record_type = 'kyc_doc' AND status = 'pending'`, [user.id]);
+                const kycResult = await client.query(`INSERT INTO public.kyc_and_disputes (
+             user_id, record_type, doc_or_issue_type, cnic_number
+           )
+           VALUES ($1, 'kyc_doc', 'cnic_number', $2)
+           RETURNING id, cnic_number, status, created_at`, [user.id, cnicNumber]);
+                await this.notifications.notifyAdmins(client, {
+                    title_en: 'New Provider KYC Approval',
+                    title_ur: 'پرووائیڈر کی نئی تصدیق',
+                    body_en: 'A provider completed onboarding and is waiting for KYC review.',
+                    body_ur: 'ایک پرووائیڈر نے اندراج مکمل کیا ہے اور تصدیق کا منتظر ہے۔',
+                });
+                return {
+                    onboarding_complete: profileResult.rows[0].onboarding_complete,
+                    is_verified: profileResult.rows[0].is_verified,
+                    kyc: kycResult.rows[0],
+                };
+            });
+        }
+        catch (error) {
+            if (isUniqueViolation(error)) {
+                throw new ConflictException('The phone number or CNIC is already registered to another account.');
+            }
+            throw error;
+        }
     }
     async updateStatus(user, update) {
         this.assertProvider(user);
@@ -56,7 +140,7 @@ let ProvidersService = class ProvidersService {
             throw new BadRequestException('At least one provider status field is required.');
         }
         return this.database.transaction(async (client) => {
-            const profileResult = await client.query(`SELECT is_locked FROM public.provider_profiles
+            const profileResult = await client.query(`SELECT is_locked, is_verified FROM public.provider_profiles
          WHERE user_id = $1 FOR UPDATE`, [user.id]);
             const profile = profileResult.rows[0];
             if (!profile) {
@@ -65,12 +149,15 @@ let ProvidersService = class ProvidersService {
             if (update.is_online === true && profile.is_locked) {
                 throw new ForbiddenException('Locked providers cannot go online.');
             }
+            if (update.is_online === true && !profile.is_verified) {
+                throw new ForbiddenException('Providers must be approved before going online.');
+            }
             const categoryIds = update.category_ids;
             if (categoryIds !== undefined && categoryIds.length > 0) {
                 const categories = await client.query(`SELECT id FROM public.service_categories
-           WHERE id = ANY($1::int[]) AND is_active = TRUE`, [categoryIds]);
+           WHERE id = ANY($1::int[])`, [categoryIds]);
                 if (categories.rowCount !== categoryIds.length) {
-                    throw new BadRequestException('All category_ids must refer to active service categories.');
+                    throw new BadRequestException('All category_ids must refer to existing service categories.');
                 }
             }
             const statusResult = await client.query(`UPDATE public.provider_profiles
@@ -151,7 +238,8 @@ let ProvidersService = class ProvidersService {
 };
 ProvidersService = __decorate([
     Injectable(),
-    __metadata("design:paramtypes", [DatabaseService])
+    __metadata("design:paramtypes", [DatabaseService,
+        NotificationsService])
 ], ProvidersService);
 export { ProvidersService };
 //# sourceMappingURL=providers.service.js.map

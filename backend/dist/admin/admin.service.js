@@ -34,16 +34,34 @@ let AdminService = class AdminService {
     }
     async getProviders() {
         const result = await this.database.query(`SELECT profile.user_id, users.full_name, users.phone,
-              profile.wallet_balance_pkr, profile.credit_limit_pkr,
+              profile.wallet_balance_pkr, profile.picked_customers_count,
+              COALESCE(
+                profile.commission_block_limit_pkr,
+                settings.commission_block_limit_pkr
+              ) AS commission_block_limit_pkr,
+              COALESCE(
+                profile.commission_block_limit_picked_count,
+                settings.commission_block_limit_picked_count
+              ) AS commission_block_limit_picked_count,
+              profile.commission_block_limit_pkr
+                AS commission_block_limit_pkr_override,
+              profile.commission_block_limit_picked_count
+                AS commission_block_limit_picked_count_override,
               profile.is_verified, profile.is_locked, profile.is_online
        FROM public.provider_profiles AS profile
        JOIN public.users AS users ON users.id = profile.user_id
+       CROSS JOIN public.platform_commission_settings AS settings
        WHERE users.role = 'provider'
        ORDER BY users.full_name ASC, users.phone ASC`);
         return result.rows.map((provider) => ({
             ...provider,
             wallet_balance_pkr: Number(provider.wallet_balance_pkr),
-            credit_limit_pkr: Number(provider.credit_limit_pkr),
+            commission_block_limit_pkr: provider.commission_block_limit_pkr === null
+                ? null
+                : Number(provider.commission_block_limit_pkr),
+            commission_block_limit_pkr_override: provider.commission_block_limit_pkr_override === null
+                ? null
+                : Number(provider.commission_block_limit_pkr_override),
         }));
     }
     async getBookings() {
@@ -98,49 +116,178 @@ let AdminService = class AdminService {
             base_visit_fee_pkr: Number(category.base_visit_fee_pkr),
         };
     }
-    async updateProviderCreditLimit(userId, update) {
-        if (update.credit_limit_pkr === undefined &&
-            update.is_locked === undefined) {
-            throw new BadRequestException('A credit limit or lock status must be provided.');
-        }
-        const result = await this.database.query(`UPDATE public.provider_profiles
-       SET credit_limit_pkr = COALESCE($2, credit_limit_pkr),
-           is_locked = CASE
-             WHEN $3::boolean IS NOT NULL THEN $3
-             WHEN $2::numeric IS NOT NULL
-               AND wallet_balance_pkr >= $2::numeric THEN TRUE
-             ELSE is_locked
-           END,
-           is_online = CASE
-             WHEN $3::boolean IS TRUE THEN FALSE
-             WHEN $3::boolean IS NULL
-               AND $2::numeric IS NOT NULL
-               AND wallet_balance_pkr >= $2::numeric THEN FALSE
-             ELSE is_online
-           END,
-           updated_at = NOW()
-       WHERE user_id = $1
-       RETURNING user_id, credit_limit_pkr, wallet_balance_pkr,
-                 is_locked, is_online`, [
-            userId,
-            update.credit_limit_pkr ?? null,
-            update.is_locked ?? null,
-        ]);
-        const profile = result.rows[0];
-        if (!profile) {
-            throw new NotFoundException('Provider profile was not found.');
+    async getCommissionSettings() {
+        const result = await this.database.query(`SELECT commission_block_limit_pkr,
+              commission_block_limit_picked_count,
+              flat_lead_fee_pkr
+       FROM public.platform_commission_settings
+       WHERE id = 1`);
+        const settings = result.rows[0];
+        if (!settings) {
+            throw new NotFoundException('Commission settings were not found.');
         }
         return {
-            ...profile,
-            credit_limit_pkr: Number(profile.credit_limit_pkr),
-            wallet_balance_pkr: Number(profile.wallet_balance_pkr),
+            commission_block_limit_pkr: settings.commission_block_limit_pkr === null
+                ? null
+                : Number(settings.commission_block_limit_pkr),
+            commission_block_limit_picked_count: settings.commission_block_limit_picked_count,
+            flat_lead_fee_pkr: Number(settings.flat_lead_fee_pkr),
         };
     }
+    async updateCommissionSettings(update) {
+        const hasPkrLimit = update.commission_block_limit_pkr !== undefined;
+        const hasPickedLimit = update.commission_block_limit_picked_count !== undefined;
+        const hasLeadFee = update.flat_lead_fee_pkr !== undefined;
+        if (!hasPkrLimit && !hasPickedLimit && !hasLeadFee) {
+            throw new BadRequestException('At least one commission setting is required.');
+        }
+        return this.database.transaction(async (client) => {
+            const result = await client.query(`UPDATE public.platform_commission_settings
+         SET commission_block_limit_pkr = CASE WHEN $1
+               THEN $2::numeric ELSE commission_block_limit_pkr END,
+             commission_block_limit_picked_count = CASE WHEN $3
+               THEN $4::integer ELSE commission_block_limit_picked_count END,
+             flat_lead_fee_pkr = CASE WHEN $5
+               THEN $6::numeric ELSE flat_lead_fee_pkr END,
+             updated_at = NOW()
+         WHERE id = 1
+         RETURNING commission_block_limit_pkr,
+                   commission_block_limit_picked_count, flat_lead_fee_pkr`, [
+                hasPkrLimit,
+                update.commission_block_limit_pkr ?? null,
+                hasPickedLimit,
+                update.commission_block_limit_picked_count ?? null,
+                hasLeadFee,
+                update.flat_lead_fee_pkr ?? null,
+            ]);
+            const settings = result.rows[0];
+            if (!settings) {
+                throw new NotFoundException('Commission settings were not found.');
+            }
+            await client.query(`UPDATE public.provider_profiles AS profile
+         SET is_locked = TRUE, is_online = FALSE, updated_at = NOW()
+         FROM public.platform_commission_settings AS settings
+         WHERE settings.id = 1
+           AND (
+             (
+               COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               ) IS NOT NULL
+               AND profile.wallet_balance_pkr >= COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               )
+             )
+             OR (
+               COALESCE(
+                 profile.commission_block_limit_picked_count,
+                 settings.commission_block_limit_picked_count
+               ) IS NOT NULL
+               AND profile.picked_customers_count >= COALESCE(
+                 profile.commission_block_limit_picked_count,
+                 settings.commission_block_limit_picked_count
+               )
+             )
+           )`);
+            return {
+                commission_block_limit_pkr: settings.commission_block_limit_pkr === null
+                    ? null
+                    : Number(settings.commission_block_limit_pkr),
+                commission_block_limit_picked_count: settings.commission_block_limit_picked_count,
+                flat_lead_fee_pkr: Number(settings.flat_lead_fee_pkr),
+            };
+        });
+    }
+    async updateProviderCommissionLimits(userId, update) {
+        if (update.commission_block_limit_pkr === undefined &&
+            update.commission_block_limit_picked_count === undefined &&
+            update.is_locked === undefined) {
+            throw new BadRequestException('A commission block limit or lock status must be provided.');
+        }
+        return this.database.transaction(async (client) => {
+            const currentResult = await client.query(`SELECT profile.wallet_balance_pkr, profile.picked_customers_count,
+                profile.commission_block_limit_pkr,
+                profile.commission_block_limit_picked_count,
+                settings.commission_block_limit_pkr
+                  AS global_commission_block_limit_pkr,
+                settings.commission_block_limit_picked_count
+                  AS global_commission_block_limit_picked_count,
+                profile.is_locked
+         FROM public.provider_profiles AS profile
+         CROSS JOIN public.platform_commission_settings AS settings
+         WHERE profile.user_id = $1 AND settings.id = 1
+         FOR UPDATE OF profile`, [userId]);
+            const current = currentResult.rows[0];
+            if (!current) {
+                throw new NotFoundException('Provider profile was not found.');
+            }
+            const balance = Number(current.wallet_balance_pkr);
+            if (update.is_locked === false && balance > 0) {
+                throw new ConflictException('Record full commission payment before unblocking this provider.');
+            }
+            const pkrOverride = update.commission_block_limit_pkr === undefined
+                ? current.commission_block_limit_pkr
+                : update.commission_block_limit_pkr;
+            const pickedLimitOverride = update.commission_block_limit_picked_count === undefined
+                ? current.commission_block_limit_picked_count
+                : update.commission_block_limit_picked_count;
+            const pickedCount = update.is_locked === false ? 0 : current.picked_customers_count;
+            const pkrLimit = pkrOverride ?? current.global_commission_block_limit_pkr;
+            const pickedLimit = pickedLimitOverride ?? current.global_commission_block_limit_picked_count;
+            const thresholdReached = (pkrLimit !== null && balance >= Number(pkrLimit)) ||
+                (pickedLimit !== null && pickedCount >= pickedLimit);
+            const shouldLock = thresholdReached || update.is_locked === true;
+            const shouldUnlock = update.is_locked === false && !thresholdReached;
+            const result = await client.query(`UPDATE public.provider_profiles
+         SET commission_block_limit_pkr = $2,
+             commission_block_limit_picked_count = $3,
+             picked_customers_count = $4,
+             is_locked = CASE
+               WHEN $5::boolean THEN TRUE
+               WHEN $6::boolean THEN FALSE
+               ELSE is_locked
+             END,
+             is_online = CASE
+               WHEN $5::boolean OR $6::boolean THEN FALSE
+               ELSE is_online
+             END,
+             updated_at = NOW()
+         WHERE user_id = $1
+         RETURNING user_id, wallet_balance_pkr, picked_customers_count,
+                   commission_block_limit_pkr,
+                   commission_block_limit_picked_count, is_locked, is_online`, [
+                userId,
+                pkrOverride,
+                pickedLimitOverride,
+                pickedCount,
+                shouldLock,
+                shouldUnlock,
+            ]);
+            const profile = result.rows[0];
+            if (!profile) {
+                throw new NotFoundException('Provider profile was not found.');
+            }
+            return {
+                ...profile,
+                wallet_balance_pkr: Number(profile.wallet_balance_pkr),
+                commission_block_limit_pkr: profile.commission_block_limit_pkr === null
+                    ? null
+                    : Number(profile.commission_block_limit_pkr),
+            };
+        });
+    }
     async getPendingKyc() {
-        const result = await this.database.query(`SELECT k.id, k.user_id, u.phone, u.full_name, k.cnic_number,
-              k.doc_or_issue_type, k.storage_path, k.status, k.created_at
+        const result = await this.database.query(`SELECT k.id, k.user_id, u.phone, u.full_name, profile.city,
+              (SELECT string_agg(category.name_en, ', ' ORDER BY category.name_en)
+               FROM public.provider_services AS service
+               JOIN public.service_categories AS category
+                 ON category.id = service.category_id
+               WHERE service.provider_id = u.id) AS category_name,
+              k.cnic_number, k.status, k.created_at
        FROM public.kyc_and_disputes AS k
        JOIN public.users AS u ON u.id = k.user_id
+       JOIN public.provider_profiles AS profile ON profile.user_id = u.id
        WHERE k.record_type = 'kyc_doc' AND k.status = 'pending'
        ORDER BY k.created_at ASC, k.id ASC`);
         return result.rows;
@@ -163,7 +310,9 @@ let AdminService = class AdminService {
             }
             const approved = review.decision === KycDecision.Approve;
             const profileResult = await client.query(`UPDATE public.provider_profiles
-         SET is_verified = $2, updated_at = NOW()
+         SET is_verified = $2,
+             is_online = CASE WHEN $2 THEN is_online ELSE FALSE END,
+             updated_at = NOW()
          WHERE user_id = $1`, [record.user_id, approved]);
             if (profileResult.rowCount !== 1) {
                 throw new NotFoundException('Provider profile was not found.');
@@ -183,8 +332,8 @@ let AdminService = class AdminService {
                 : {
                     title_en: 'KYC Review Update',
                     title_ur: 'شناختی تصدیق کا فیصلہ',
-                    body_en: 'Your KYC documents were not approved. Review the admin notes and resubmit.',
-                    body_ur: 'آپ کی شناختی دستاویزات منظور نہیں ہوئیں۔ ایڈمن کے نوٹس دیکھ کر دوبارہ جمع کروائیں۔',
+                    body_en: 'Your CNIC details were not approved. Review the admin notes and resubmit.',
+                    body_ur: 'آپ کے شناختی کارڈ کی تفصیلات منظور نہیں ہوئیں۔ ایڈمن کے نوٹس دیکھ کر دوبارہ جمع کروائیں۔',
                 });
             return {
                 is_verified: approved,

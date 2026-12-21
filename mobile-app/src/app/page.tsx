@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { GoogleLogin } from "@react-oauth/google";
 
 function getApiUrl() {
   const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
   if (configuredUrl) return configuredUrl.replace(/\/+$/, "");
   if (process.env.NODE_ENV === "development") return "http://localhost:3000";
-  return "/api";
+  throw new Error("NEXT_PUBLIC_API_URL must be set to the NestJS API URL.");
 }
 
 function getDeviceLocation(): Promise<{ lat: number; lng: number }> {
@@ -48,6 +49,7 @@ type Category = {
   name_ur: string;
   pricing_mode: "fixed_visit" | "bidding";
   base_visit_fee_pkr: number;
+  is_active: boolean;
 };
 
 type Booking = {
@@ -71,23 +73,40 @@ type Booking = {
   quote_approved: boolean;
   created_at: string;
   customer_name: string;
-  customer_phone: string;
+  customer_phone: string | null;
   provider_name: string | null;
   provider_phone: string | null;
   provider_is_verified: boolean | null;
+};
+
+type AvailableJob = {
+  id: string;
+  category_name: string;
+  pricing_mode: "fixed_visit" | "bidding";
+  status: string;
+  address_text: string;
+  description: string;
+  offered_price_pkr: number;
+  lat: number;
+  lng: number;
+  distance_km: number;
 };
 
 type ProviderStatus = {
   is_online: boolean;
   is_verified: boolean;
   is_locked: boolean;
+  onboarding_complete: boolean;
+  city: string | null;
   current_location: { lat: number; lng: number } | null;
   category_ids: number[];
 };
 
 type Wallet = {
   wallet_balance_pkr: number;
-  credit_limit_pkr: number;
+  picked_customers_count: number;
+  commission_block_limit_pkr: number | null;
+  commission_block_limit_picked_count: number | null;
   is_locked: boolean;
   is_online: boolean;
   ledger: { id: string; entry_type: string; amount_pkr: number }[];
@@ -121,8 +140,18 @@ type AppNotification = {
 };
 
 type NearbyProvider = { user_id: string };
-type User = { id: string; phone: string; full_name: string; role: Role };
-type AuthResponse = { access_token: string; user: User };
+type User = {
+  id: string;
+  phone: string | null;
+  email: string | null;
+  full_name: string;
+  role: Role;
+};
+type AuthResponse = {
+  access_token: string;
+  user: User;
+  provider_onboarding_complete: boolean;
+};
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -132,11 +161,7 @@ const text = {
   en: {
     customer: "Customer",
     partner: "Provider (Karigar)",
-    phone: "Phone number",
-    name: "Full name",
-    otp: "One-time password",
-    sendOtp: "Send OTP",
-    login: "Continue",
+    continueWithGoogle: "Continue with Google",
     quickLogin: "Quick Dev Login",
     home: "Home",
     book: "Book service",
@@ -166,7 +191,6 @@ const text = {
     goOffline: "Go offline",
     wallet: "Commission wallet",
     kyc: "CNIC verification",
-    submitKyc: "Submit CNIC for review",
     noBookings: "No active bookings yet.",
     chat: "Booking chat",
     message: "Write a message",
@@ -178,11 +202,7 @@ const text = {
   ur: {
     customer: "گاہک",
     partner: "پرووائیڈر (کاریگر)",
-    phone: "فون نمبر",
-    name: "پورا نام",
-    otp: "تصدیقی کوڈ",
-    sendOtp: "کوڈ بھیجیں",
-    login: "جاری رکھیں",
+    continueWithGoogle: "گوگل کے ساتھ جاری رکھیں",
     quickLogin: "فوری ڈیو لاگ اِن",
     home: "ہوم",
     book: "سروس بک کریں",
@@ -212,7 +232,6 @@ const text = {
     goOffline: "آف لائن ہوں",
     wallet: "کمیشن والیٹ",
     kyc: "شناختی کارڈ کی تصدیق",
-    submitKyc: "شناختی کارڈ تصدیق کے لیے بھیجیں",
     noBookings: "ابھی کوئی فعال بکنگ نہیں۔",
     chat: "بکنگ چیٹ",
     message: "پیغام لکھیں",
@@ -258,8 +277,8 @@ function formatPkr(amount: number) {
   }).format(amount);
 }
 
-function safePhone(phone: string) {
-  return phone.replace(/[^\d]/g, "");
+function safePhone(phone: string | null | undefined) {
+  return phone?.replace(/[^\d]/g, "") ?? "";
 }
 
 function statusLabel(status: string) {
@@ -535,18 +554,22 @@ function MobileNotificationCenter({
 export default function Home() {
   const [language, setLanguage] = useState<Language>("en");
   const [role, setRole] = useState<Role>("customer");
-  const [phone, setPhone] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [otp, setOtp] = useState("");
-  const [otpRequested, setOtpRequested] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [devAuthBypassAvailable, setDevAuthBypassAvailable] = useState(false);
+  const [providerOnboardingRequired, setProviderOnboardingRequired] =
+    useState(false);
+  const [onboardingFullName, setOnboardingFullName] = useState("");
+  const [onboardingPhone, setOnboardingPhone] = useState("");
+  const [onboardingCity, setOnboardingCity] = useState("");
+  const [onboardingCategoryId, setOnboardingCategoryId] = useState("");
+  const [onboardingCnicNumber, setOnboardingCnicNumber] = useState("");
   const [tab, setTab] = useState<Tab>("home");
   const [categories, setCategories] = useState<Category[]>([]);
   const [nearbyCounts, setNearbyCounts] = useState<Record<number, number>>({});
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [selectedBookingId, setSelectedBookingId] = useState("");
-  const [availableJobs, setAvailableJobs] = useState<Booking[]>([]);
+  const [availableJobs, setAvailableJobs] = useState<AvailableJob[]>([]);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [kycStatus, setKycStatus] = useState<KycStatus | null>(null);
@@ -555,8 +578,6 @@ export default function Home() {
   const [address, setAddress] = useState("");
   const [description, setDescription] = useState("");
   const [offeredPrice, setOfferedPrice] = useState("500");
-  const [cnicNumber, setCnicNumber] = useState("");
-  const [documentPath, setDocumentPath] = useState("");
   const [quotePrice, setQuotePrice] = useState("");
   const [quoteNotes, setQuoteNotes] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -567,13 +588,17 @@ export default function Home() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const t = text[language];
-  const homeCategories = categories.filter(
-    (category) => category.pricing_mode === "fixed_visit",
-  );
+  const homeCategories = categories;
+  const bookableCategories = categories.filter((category) => category.is_active);
+  const defaultOnboardingCategory =
+    categories.find((category) => category.is_active) ?? categories[0];
+  const selectedOnboardingCategoryId =
+    onboardingCategoryId ||
+    (defaultOnboardingCategory ? String(defaultOnboardingCategory.id) : "");
   const selectedBookingCategory =
-    categories.find((category) => String(category.id) === selectedCategoryId) ??
-    homeCategories[0] ??
-    categories[0];
+    bookableCategories.find(
+      (category) => String(category.id) === selectedCategoryId,
+    ) ?? bookableCategories[0];
   const isBiddingBooking =
     selectedBookingCategory?.pricing_mode === "bidding";
   const activeBooking =
@@ -607,6 +632,13 @@ export default function Home() {
           );
         }
       });
+    void apiRequest<{ dev_auth_bypass: boolean }>("/auth/options")
+      .then((options) => {
+        if (!cancelled) setDevAuthBypassAvailable(options.dev_auth_bypass);
+      })
+      .catch((optionsError: unknown) => {
+        console.error("Could not load authentication options.", optionsError);
+      });
     return () => {
       cancelled = true;
       window.removeEventListener("beforeinstallprompt", installListener);
@@ -617,13 +649,17 @@ export default function Home() {
     if (
       role !== "customer" ||
       !token ||
-      !categories.some((category) => category.pricing_mode === "fixed_visit")
+      !categories.some(
+        (category) =>
+          category.is_active && category.pricing_mode === "fixed_visit",
+      )
     ) {
       return;
     }
     let cancelled = false;
     const services = categories.filter(
-      (category) => category.pricing_mode === "fixed_visit",
+      (category) =>
+        category.is_active && category.pricing_mode === "fixed_visit",
     );
     const loadCounts = async () => {
       try {
@@ -654,7 +690,13 @@ export default function Home() {
   }, [role, token, categories]);
 
   useEffect(() => {
-    if (!token || !user) return;
+    if (
+      !token ||
+      !user ||
+      (user.role === "provider" && providerOnboardingRequired)
+    ) {
+      return;
+    }
     let cancelled = false;
     const loadAccount = async () => {
       await Promise.resolve();
@@ -693,10 +735,16 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [token, user]);
+  }, [token, user, providerOnboardingRequired]);
 
   useEffect(() => {
-    if (!token || !user) return;
+    if (
+      !token ||
+      !user ||
+      (user.role === "provider" && providerOnboardingRequired)
+    ) {
+      return;
+    }
     let cancelled = false;
     const refreshLiveData = async () => {
       try {
@@ -727,7 +775,7 @@ export default function Home() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [token, user]);
+  }, [token, user, providerOnboardingRequired]);
 
   const activeBookingId = activeBooking?.id;
   useEffect(() => {
@@ -758,57 +806,107 @@ export default function Home() {
     };
   }, [token, activeBookingId]);
 
-  async function sendOtp() {
+  function acceptAuth(response: AuthResponse) {
+    setToken(response.access_token);
+    setUser(response.user);
+    setRole(response.user.role);
+    const onboardingRequired =
+      response.user.role === "provider" &&
+      !response.provider_onboarding_complete;
+    setProviderOnboardingRequired(onboardingRequired);
+    setOnboardingFullName(response.user.full_name);
+    setTab(response.user.role === "provider" ? "dashboard" : "home");
+    setNotice(
+      onboardingRequired
+        ? "Complete your provider profile to submit it for review."
+        : `Welcome, ${response.user.full_name}.`,
+    );
+  }
+
+  async function signInWithGoogle(idToken: string) {
+    await requestNotificationPermission();
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const result = await apiRequest<{ message: string }>("/auth/request-otp", undefined, {
-        method: "POST",
-        body: JSON.stringify({ phone: phone.trim(), role }),
-      });
-      setOtpRequested(true);
-      setNotice(result.message);
+      const response = await apiRequest<AuthResponse>(
+        "/auth/google",
+        undefined,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id_token: idToken,
+            role,
+          }),
+        },
+      );
+      acceptAuth(response);
     } catch (requestError) {
       setError(
-        requestError instanceof Error ? requestError.message : "OTP request failed.",
+        requestError instanceof Error
+          ? requestError.message
+          : "Google sign-in failed.",
       );
     } finally {
       setBusy(false);
     }
   }
 
-  async function signIn(code: string, requestChallenge = false) {
-    await requestNotificationPermission();
+  async function devLogin() {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      if (requestChallenge) {
-        await apiRequest("/auth/request-otp", undefined, {
-          method: "POST",
-          body: JSON.stringify({ phone: phone.trim(), role }),
-        });
-      }
-      const response = await apiRequest<AuthResponse>(
-        "/auth/verify-otp",
-        undefined,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            phone: phone.trim(),
-            otp: code,
-            role,
-            full_name: fullName.trim(),
-          }),
-        },
-      );
-      setToken(response.access_token);
-      setUser(response.user);
-      setTab(response.user.role === "provider" ? "dashboard" : "home");
-      setNotice(`Welcome, ${response.user.full_name}.`);
+      const response = await apiRequest<AuthResponse>("/auth/dev-login", undefined, {
+        method: "POST",
+        body: JSON.stringify({ role }),
+      });
+      acceptAuth(response);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Login failed.");
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Development sign-in failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function completeProviderOnboarding(
+    event: React.FormEvent<HTMLFormElement>,
+  ) {
+    event.preventDefault();
+    if (!token || !user || user.role !== "provider") return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest("/providers/onboarding", token, {
+        method: "POST",
+        body: JSON.stringify({
+          full_name: onboardingFullName.trim(),
+          phone: onboardingPhone.trim(),
+          category_id: Number(onboardingCategoryId),
+          city: onboardingCity.trim(),
+          cnic_number: onboardingCnicNumber.trim(),
+        }),
+      });
+      setUser({
+        ...user,
+        full_name: onboardingFullName.trim(),
+        phone: onboardingPhone.trim(),
+      });
+      setProviderOnboardingRequired(false);
+      setKycStatus(await apiRequest<KycStatus>("/kyc/status", token));
+      setTab("dashboard");
+      setNotice("Application submitted. Your account is pending admin approval.");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not submit your provider application.",
+      );
     } finally {
       setBusy(false);
     }
@@ -817,6 +915,7 @@ export default function Home() {
   async function signOut() {
     setToken(null);
     setUser(null);
+    setProviderOnboardingRequired(false);
     setBookings([]);
     setMessages([]);
     setNotice("");
@@ -842,7 +941,9 @@ export default function Home() {
     setLoadingJobs(true);
     setError("");
     try {
-      setAvailableJobs(await apiRequest<Booking[]>("/bookings/available", token));
+      setAvailableJobs(
+        await apiRequest<AvailableJob[]>("/bookings/available", token),
+      );
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -857,11 +958,9 @@ export default function Home() {
   async function createBooking(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!token) return;
-    const categoryId = Number(
-      selectedCategoryId || selectedBookingCategory?.id,
-    );
-    if (!categoryId) {
-      setError("No active home service categories are available.");
+    const categoryId = Number(selectedCategoryId || selectedBookingCategory?.id);
+    if (!bookableCategories.some((category) => category.id === categoryId)) {
+      setError("Choose an active service category.");
       return;
     }
     setBusy(true);
@@ -932,42 +1031,44 @@ export default function Home() {
     }
   }
 
-  async function submitKyc(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function acceptVisit(booking: AvailableJob) {
     if (!token) return;
-    setBusy(true);
-    setError("");
-    try {
-      await apiRequest("/kyc/submit", token, {
-        method: "POST",
-        body: JSON.stringify({
-          cnic_number: cnicNumber.trim(),
-          document_paths: [documentPath.trim()],
-        }),
-      });
-      setKycStatus(await apiRequest<KycStatus>("/kyc/status", token));
-      setNotice("CNIC submitted for admin review.");
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error ? requestError.message : "Could not submit CNIC.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function acceptVisit(booking: Booking) {
-    if (!token) return;
+    const mapWindow = window.open("about:blank", "_blank");
+    if (mapWindow) mapWindow.opener = null;
     setBusy(true);
     setError("");
     try {
       await apiRequest(`/bookings/${booking.id}/accept`, token, { method: "POST" });
-      setSelectedBookingId(booking.id);
-      setTab("active");
-      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
-      setNotice("Visit accepted. Submit your own quote after inspection.");
     } catch (requestError) {
+      if (mapWindow && !mapWindow.closed) mapWindow.close();
       setError(requestError instanceof Error ? requestError.message : "Could not accept visit.");
+      setBusy(false);
+      return;
+    }
+
+    if (mapWindow) {
+      mapWindow.location.replace(
+        `https://www.google.com/maps/dir/?api=1&destination=${booking.lat},${booking.lng}`,
+      );
+    }
+    setSelectedBookingId(booking.id);
+    setTab("active");
+    setNotice("Visit accepted. Navigate to the customer and submit your quote after inspection.");
+    try {
+      const [nextBookings, nextWallet, nextStatus] = await Promise.all([
+        apiRequest<Booking[]>("/bookings/mine", token),
+        apiRequest<Wallet>("/wallet/me", token),
+        apiRequest<ProviderStatus>("/providers/me", token),
+      ]);
+      setBookings(nextBookings);
+      setWallet(nextWallet);
+      setProviderStatus(nextStatus);
+    } catch (refreshError) {
+      setError(
+        refreshError instanceof Error
+          ? `Visit accepted, but refresh failed: ${refreshError.message}`
+          : "Visit accepted, but booking details could not be refreshed.",
+      );
     } finally {
       setBusy(false);
     }
@@ -1121,8 +1222,6 @@ export default function Home() {
                   setRole((currentRole) =>
                     currentRole === nextRole ? currentRole : nextRole,
                   );
-                  setOtpRequested(false);
-                  setOtp("");
                 }}
                 type="button"
               >
@@ -1132,65 +1231,154 @@ export default function Home() {
           </div>
 
           <div className="mt-5 space-y-4">
-            <Field label={t.phone}>
-              <input
-                autoComplete="tel"
-                className={inputClass}
-                onChange={(event) => setPhone(event.target.value)}
-                placeholder="+923001234567"
-                value={phone}
-              />
-            </Field>
-            <Field label={t.name}>
-              <input
-                autoComplete="name"
-                className={inputClass}
-                onChange={(event) => setFullName(event.target.value)}
-                placeholder="Your name"
-                value={fullName}
-              />
-            </Field>
-            <div className="grid grid-cols-[1fr_auto] items-end gap-2">
-              <Field label={t.otp}>
-                <input
-                  autoComplete="one-time-code"
-                  className={`${inputClass} tracking-[0.25em]`}
-                  inputMode="numeric"
-                  maxLength={6}
-                  onChange={(event) => setOtp(event.target.value)}
-                  placeholder="••••••"
-                  value={otp}
+            <p className="text-center text-sm font-semibold text-slate-300">
+              {t.continueWithGoogle}
+            </p>
+            {process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ? (
+              <div className={busy ? "pointer-events-none opacity-50" : ""}>
+                <GoogleLogin
+                  onError={() => setError("Google sign-in was cancelled or failed.")}
+                  onSuccess={(credentialResponse) => {
+                    if (!credentialResponse.credential) {
+                      setError("Google did not return a sign-in credential.");
+                      return;
+                    }
+                    void signInWithGoogle(credentialResponse.credential);
+                  }}
+                  text="continue_with"
                 />
-              </Field>
+              </div>
+            ) : (
+              <Notice kind="warning">
+                Google sign-in is not configured. Set
+                NEXT_PUBLIC_GOOGLE_CLIENT_ID.
+              </Notice>
+            )}
+            {devAuthBypassAvailable && (
               <button
-                className="mb-px min-h-11 rounded-xl border border-white/10 px-3 text-xs font-semibold text-slate-200 hover:border-[#00F5D4]/40 hover:text-[#00F5D4] disabled:opacity-50"
-                disabled={busy || phone.trim().length < 7}
-                onClick={sendOtp}
+                className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
+                disabled={busy}
+                onClick={() => void devLogin()}
                 type="button"
               >
-                {t.sendOtp}
+                {t.quickLogin}
               </button>
-            </div>
-            <PrimaryButton
-              disabled={busy || !otpRequested || otp.length !== 6 || !fullName.trim()}
-              onClick={() => void signIn(otp)}
-            >
-              {busy ? "..." : t.login}
-            </PrimaryButton>
-            <button
-              className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
-              disabled={busy || !phone.trim() || !fullName.trim()}
-              onClick={() => void signIn("123456", true)}
-              type="button"
-            >
-              {t.quickLogin} · 123456
-            </button>
-            <p className="text-center text-xs text-slate-500">
-              Development OTP: <span className="font-semibold text-slate-300">123456</span>
-            </p>
+            )}
             {error && <Notice kind="error">{error}</Notice>}
             {notice && <Notice kind="success">{notice}</Notice>}
           </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (providerOnboardingRequired && user.role === "provider") {
+    return (
+      <main
+        className="relative flex min-h-screen items-center justify-center overflow-hidden px-5 py-10"
+        dir={language === "ur" ? "rtl" : "ltr"}
+      >
+        <section className="relative z-10 w-full max-w-lg rounded-[2rem] border border-white/10 bg-[#0A1424]/95 p-6 shadow-2xl shadow-black/30 sm:p-8">
+          <div className="mb-7 flex items-center justify-between">
+            <Brand />
+            <LanguageToggle language={language} onChange={setLanguage} />
+          </div>
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#00F5D4]">
+            Provider application
+          </p>
+          <h1 className="mt-2 text-2xl font-bold">Complete your onboarding</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-400">
+            Submit your profile and CNIC number. Your provider account stays
+            pending until an administrator reviews it.
+          </p>
+          <form
+            className="mt-6 space-y-4"
+            onSubmit={completeProviderOnboarding}
+          >
+            <Field label="Full name">
+              <input
+                autoComplete="name"
+                className={inputClass}
+                maxLength={120}
+                minLength={2}
+                onChange={(event) => setOnboardingFullName(event.target.value)}
+                required
+                value={onboardingFullName}
+              />
+            </Field>
+            <Field label="Phone number">
+              <input
+                autoComplete="tel"
+                className={inputClass}
+                onChange={(event) => setOnboardingPhone(event.target.value)}
+                placeholder="+923001234567"
+                required
+                value={onboardingPhone}
+              />
+            </Field>
+            <Field label="Service category">
+              <select
+                className={inputClass}
+                onChange={(event) => setOnboardingCategoryId(event.target.value)}
+                required
+                value={selectedOnboardingCategoryId}
+              >
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {categoryName(category, language)}
+                    {!category.is_active ? " · Not currently active" : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="City">
+              <input
+                autoComplete="address-level2"
+                className={inputClass}
+                maxLength={100}
+                minLength={2}
+                onChange={(event) => setOnboardingCity(event.target.value)}
+                required
+                value={onboardingCity}
+              />
+            </Field>
+            <Field label="13-digit CNIC number">
+              <input
+                autoComplete="off"
+                className={inputClass}
+                inputMode="numeric"
+                maxLength={13}
+                minLength={13}
+                onChange={(event) =>
+                  setOnboardingCnicNumber(
+                    event.target.value.replace(/\D/g, "").slice(0, 13),
+                  )
+                }
+                pattern="\d{13}"
+                placeholder="3520212345671"
+                required
+                value={onboardingCnicNumber}
+              />
+            </Field>
+            <PrimaryButton
+              disabled={
+                busy ||
+                categories.length === 0 ||
+                onboardingCnicNumber.length !== 13
+              }
+              type="submit"
+            >
+              {busy ? "Submitting..." : "Submit for admin approval"}
+            </PrimaryButton>
+          </form>
+          {error && <Notice kind="error">{error}</Notice>}
+          <button
+            className="mt-4 w-full rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-slate-300"
+            onClick={() => void signOut()}
+            type="button"
+          >
+            {t.logout}
+          </button>
         </section>
       </main>
     );
@@ -1264,11 +1452,13 @@ export default function Home() {
               <div className="mb-3 flex items-end justify-between">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-                    Home services
+                    Service catalog
                   </p>
                   <h2 className="mt-1 text-lg font-bold">{t.selectService}</h2>
                 </div>
-                <span className="text-xs text-slate-500">Pilot area</span>
+                <span className="text-xs text-slate-500">
+                  {categories.length} services
+                </span>
               </div>
               <div className="space-y-3">
                 {homeCategories.map((category) => (
@@ -1279,14 +1469,22 @@ export default function Home() {
                     <div className="min-w-0">
                       <h3 className="font-semibold">{categoryName(category, language)}</h3>
                       <p className="mt-1 text-xs text-slate-500">
-                        {formatPkr(category.base_visit_fee_pkr)} fixed visit fee
+                        {!category.is_active
+                          ? "Not currently active"
+                          : category.pricing_mode === "fixed_visit"
+                            ? `${formatPkr(category.base_visit_fee_pkr)} fixed visit fee`
+                            : "Provider bids on your request"}
                       </p>
-                      <p className="mt-2 text-xs text-[#00F5D4]">
-                        {nearbyCounts[category.id] ?? 0} verified providers nearby
-                      </p>
+                      {category.is_active &&
+                        category.pricing_mode === "fixed_visit" && (
+                          <p className="mt-2 text-xs text-[#00F5D4]">
+                            {nearbyCounts[category.id] ?? 0} verified providers nearby
+                          </p>
+                        )}
                     </div>
                     <button
-                      className="shrink-0 rounded-xl border border-[#00F5D4]/25 px-3 py-2 text-xs font-bold text-[#00F5D4]"
+                      className="shrink-0 rounded-xl border border-[#00F5D4]/25 px-3 py-2 text-xs font-bold text-[#00F5D4] disabled:cursor-not-allowed disabled:opacity-40"
+                      disabled={!category.is_active}
                       onClick={() => {
                         setSelectedCategoryId(String(category.id));
                         setOfferedPrice("500");
@@ -1326,16 +1524,29 @@ export default function Home() {
                     );
                   }}
                   required
-                  value={selectedCategoryId || String(categories[0]?.id ?? "")}
+                  value={
+                    selectedCategoryId ||
+                    String(bookableCategories[0]?.id ?? "")
+                  }
                 >
+                  {bookableCategories.length === 0 && (
+                    <option value="" disabled>
+                      No active services
+                    </option>
+                  )}
                   {categories.map((category) => (
-                    <option key={category.id} value={category.id}>
+                    <option
+                      disabled={!category.is_active}
+                      key={category.id}
+                      value={category.id}
+                    >
                       {categoryName(category, language)} ·{" "}
                       {category.pricing_mode === "fixed_visit"
                         ? formatPkr(category.base_visit_fee_pkr)
                         : language === "ur"
                           ? "بولی کی بنیاد پر"
                           : "Bidding"}
+                      {!category.is_active ? " · Not currently active" : ""}
                     </option>
                   ))}
                 </select>
@@ -1373,7 +1584,7 @@ export default function Home() {
               <Field label={isBiddingBooking ? t.expectedBudget : "Initial offer (PKR)"}>
                 <input
                   className={inputClass}
-                  min="1"
+                  min="0"
                   onChange={(event) => setOfferedPrice(event.target.value)}
                   required
                   step="1"
@@ -1383,6 +1594,8 @@ export default function Home() {
               </Field>
               <p className="text-xs leading-5 text-slate-500">
                 {isBiddingBooking ? t.biddingHint : t.fixedVisitHint}
+                {!isBiddingBooking &&
+                  " Enter 0 if you need a quote after the provider inspects the job."}
               </p>
               <PrimaryButton disabled={busy || categories.length === 0} type="submit">
                 {busy ? "Sending..." : t.submit}
@@ -1462,7 +1675,11 @@ export default function Home() {
                       />
                       <span>{categoryName(category, language)}</span>
                       <span className="ms-auto text-xs text-slate-500">
-                        {formatPkr(category.base_visit_fee_pkr)} visit
+                        {!category.is_active
+                          ? "Not currently active"
+                          : category.pricing_mode === "fixed_visit"
+                            ? `${formatPkr(category.base_visit_fee_pkr)} visit`
+                            : "Bidding"}
                       </span>
                     </label>
                   ))}
@@ -1470,7 +1687,11 @@ export default function Home() {
               </div>
               <button
                 className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
-                disabled={busy || providerStatus?.is_locked}
+                disabled={
+                  busy ||
+                  providerStatus?.is_locked ||
+                  !providerStatus?.is_verified
+                }
                 onClick={() =>
                   void updateProviderStatus(!providerStatus?.is_online)
                 }
@@ -1495,34 +1716,47 @@ export default function Home() {
                   </p>
                 </div>
                 <p className="text-right text-xs text-slate-400">
-                  Limit
+                  PKR block limit
                   <span className="mt-1 block font-semibold text-slate-200">
-                    {formatPkr(wallet?.credit_limit_pkr ?? 1000)}
+                    {wallet?.commission_block_limit_pkr === null ||
+                    wallet?.commission_block_limit_pkr === undefined
+                      ? "Disabled"
+                      : formatPkr(wallet.commission_block_limit_pkr)}
                   </span>
                 </p>
               </div>
+              <p className="mt-3 text-xs text-slate-400">
+                Picked customers: {wallet?.picked_customers_count ?? 0}
+                {wallet?.commission_block_limit_picked_count
+                  ? ` / ${wallet.commission_block_limit_picked_count}`
+                  : " · no count limit"}
+              </p>
               <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10">
                 <div
                   className="h-full rounded-full bg-[#00F5D4]"
                   style={{
-                    width: `${Math.min(
-                      100,
-                      ((wallet?.wallet_balance_pkr ?? 0) /
-                        (wallet?.credit_limit_pkr || 1000)) *
-                        100,
-                    )}%`,
+                    width: `${
+                      wallet?.commission_block_limit_pkr
+                        ? Math.min(
+                            100,
+                            ((wallet.wallet_balance_pkr ?? 0) /
+                              wallet.commission_block_limit_pkr) *
+                              100,
+                          )
+                        : 0
+                    }%`,
                   }}
                 />
               </div>
               {(wallet?.is_locked || providerStatus?.is_locked) && (
                 <p className="mt-3 text-sm font-semibold text-rose-200">
-                  Account Locked · settle your balance to unlock.
+                  Account suspended · Admin must record full payment and unblock you.
                 </p>
               )}
             </div>
 
             <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
-              <SectionHeading eyebrow={t.kyc} title="CNIC & document" />
+              <SectionHeading eyebrow={t.kyc} title="Provider verification" />
               <p className="mt-2 text-sm text-slate-400">
                 Verification status:{" "}
                 <span
@@ -1530,36 +1764,18 @@ export default function Home() {
                     kycStatus?.is_verified ? "text-[#00F5D4]" : "text-amber-200"
                   }
                 >
-                  {kycStatus?.is_verified ? "Approved" : "Pending / not verified"}
+                  {kycStatus?.is_verified
+                    ? "Approved"
+                    : kycStatus?.records[0]?.status === "pending"
+                      ? "Pending admin approval"
+                      : kycStatus?.records[0]?.status === "rejected"
+                        ? "KYC rejected"
+                        : "Not submitted"}
                 </span>
               </p>
-              <form className="mt-4 space-y-3" onSubmit={submitKyc}>
-                <Field label="CNIC number">
-                  <input
-                    className={inputClass}
-                    maxLength={15}
-                    onChange={(event) => setCnicNumber(event.target.value)}
-                    placeholder="35202-1234567-1"
-                    required
-                    value={cnicNumber}
-                  />
-                </Field>
-                <Field label="CNIC document storage path">
-                  <input
-                    className={inputClass}
-                    onChange={(event) => setDocumentPath(event.target.value)}
-                    placeholder="secure-storage/path/cnic-front.jpg"
-                    required
-                    value={documentPath}
-                  />
-                </Field>
-                <PrimaryButton disabled={busy} type="submit">
-                  {t.submitKyc}
-                </PrimaryButton>
-              </form>
               <p className="mt-3 text-xs leading-5 text-slate-500">
-                CNIC approval is shown separately. Police verification is not
-                currently recorded by the backend.
+                Provider applications stay offline until an admin approves the
+                submitted CNIC number.
               </p>
             </div>
           </section>
@@ -1603,6 +1819,17 @@ export default function Home() {
                       {statusLabel(job.status)}
                     </span>
                   </div>
+                  <p className="mt-2 text-xs font-semibold text-[#00F5D4]">
+                    Customer is {job.distance_km.toFixed(1)} km away
+                  </p>
+                  <a
+                    className="mt-2 inline-flex text-xs text-slate-400 underline underline-offset-4 hover:text-white"
+                    href={`https://www.google.com/maps/search/?api=1&query=${job.lat},${job.lng}`}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Preview customer location
+                  </a>
                   <p className="mt-3 text-sm leading-5 text-slate-300">{job.description}</p>
                   <p className="mt-3 text-xs text-slate-500">
                     {job.pricing_mode === "bidding"
@@ -1661,7 +1888,9 @@ export default function Home() {
         {tab === "profile" && (
           <section className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
             <SectionHeading eyebrow="Account" title={user.full_name} />
-            <p className="mt-2 text-sm text-slate-400">{user.phone}</p>
+            <p className="mt-2 text-sm text-slate-400">
+              {user.phone ?? user.email}
+            </p>
             <p className="mt-1 text-xs capitalize text-slate-500">
               {user.role === "provider" ? t.partner : t.customer}
             </p>

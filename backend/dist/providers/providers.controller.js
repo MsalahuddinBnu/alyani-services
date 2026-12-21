@@ -10,16 +10,20 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Query, UseGuards, } from '@nestjs/common';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { NearbyProvidersDto } from './dto/nearby-providers.dto.js';
 import { UpdateProviderStatusDto } from './dto/update-provider-status.dto.js';
+import { ProviderOnboardingDto } from './dto/provider-onboarding.dto.js';
 import { ProvidersService } from './providers.service.js';
 let ProvidersController = class ProvidersController {
     providersService;
     constructor(providersService) {
         this.providersService = providersService;
+    }
+    completeOnboarding(user, onboarding) {
+        return this.providersService.completeOnboarding(user, onboarding);
     }
     updateStatus(user, update) {
         return this.providersService.updateStatus(user, update);
@@ -31,6 +35,15 @@ let ProvidersController = class ProvidersController {
         return this.providersService.findNearby(query);
     }
 };
+__decorate([
+    Post('onboarding'),
+    UseGuards(JwtAuthGuard),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, ProviderOnboardingDto]),
+    __metadata("design:returntype", void 0)
+], ProvidersController.prototype, "completeOnboarding", null);
 __decorate([
     Patch('status'),
     UseGuards(JwtAuthGuard),

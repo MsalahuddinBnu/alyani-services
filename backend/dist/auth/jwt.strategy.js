@@ -35,7 +35,7 @@ let JwtStrategy = class JwtStrategy extends PassportStrategy(Strategy) {
         }
         const claims = payload;
         if (typeof claims.sub !== 'string' ||
-            typeof claims.phone !== 'string' ||
+            (typeof claims.phone !== 'string' && claims.phone !== null) ||
             !isAuthRole(claims.role)) {
             throw new UnauthorizedException('Invalid access token.');
         }

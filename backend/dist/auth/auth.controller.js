@@ -10,14 +10,25 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
+import { DevLoginDto } from './dto/dev-login.dto.js';
+import { GoogleSignInDto } from './dto/google-sign-in.dto.js';
 import { RequestOtpDto } from './dto/request-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 let AuthController = class AuthController {
     authService;
     constructor(authService) {
         this.authService = authService;
+    }
+    getOptions() {
+        return this.authService.getOptions();
+    }
+    googleSignIn(request) {
+        return this.authService.googleSignIn(request);
+    }
+    devLogin(request) {
+        return this.authService.devLogin(request);
     }
     requestOtp(request) {
         return this.authService.requestOtp(request);
@@ -26,6 +37,26 @@ let AuthController = class AuthController {
         return this.authService.verifyOtp(request);
     }
 };
+__decorate([
+    Get('options'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "getOptions", null);
+__decorate([
+    Post('google'),
+    __param(0, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [GoogleSignInDto]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "googleSignIn", null);
+__decorate([
+    Post('dev-login'),
+    __param(0, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [DevLoginDto]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "devLogin", null);
 __decorate([
     Post('request-otp'),
     __param(0, Body()),

@@ -13,7 +13,9 @@ import type { SettlementMethod, SettleWalletDto } from './dto/settle-wallet.dto.
 
 interface WalletProfileRow extends QueryResultRow {
   wallet_balance_pkr: string;
-  credit_limit_pkr: string;
+  picked_customers_count: number;
+  commission_block_limit_pkr: string | null;
+  commission_block_limit_picked_count: number | null;
   is_locked: boolean;
   is_online: boolean;
 }
@@ -32,6 +34,10 @@ interface CommissionRow extends QueryResultRow {
   amount_pkr: string;
 }
 
+interface CommissionLedgerRow extends QueryResultRow {
+  id: string;
+}
+
 interface SettlementReferenceRow extends QueryResultRow {
   id: string;
 }
@@ -43,14 +49,77 @@ export interface CompletedBooking {
   agreed_price_pkr: string;
 }
 
+export interface AcceptedBooking {
+  id: string;
+  provider_id: string;
+  category_id: number;
+  offered_amount_pkr: number;
+}
+
 @Injectable()
 export class WalletService {
   constructor(private readonly database: DatabaseService) {}
+
+  async recordAcceptedBooking(
+    client: PoolClient,
+    booking: AcceptedBooking,
+  ): Promise<void> {
+    const commissionResult = await client.query<CommissionRow>(
+      `INSERT INTO public.wallet_ledger (
+         provider_id, booking_id, entry_type, amount_pkr
+       )
+       SELECT $1, $2, 'commission_due',
+              CASE
+                WHEN $3::numeric > 0
+                  THEN ROUND(
+                    $3::numeric * category.commission_rate_pct / 100,
+                    2
+                  )
+                ELSE settings.flat_lead_fee_pkr
+              END
+       FROM public.service_categories AS category
+       CROSS JOIN public.platform_commission_settings AS settings
+       WHERE category.id = $4 AND settings.id = 1
+       RETURNING amount_pkr`,
+      [
+        booking.provider_id,
+        booking.id,
+        booking.offered_amount_pkr,
+        booking.category_id,
+      ],
+    );
+    const commission = commissionResult.rows[0];
+    if (!commission) {
+      throw new NotFoundException('Booking service category was not found.');
+    }
+
+    await client.query(
+      `UPDATE public.bookings
+       SET platform_commission_pkr = $2
+       WHERE id = $1`,
+      [booking.id, commission.amount_pkr],
+    );
+    await this.addCommissionBalance(
+      client,
+      booking.provider_id,
+      commission.amount_pkr,
+      true,
+    );
+  }
 
   async recordCompletedBooking(
     client: PoolClient,
     booking: CompletedBooking,
   ): Promise<void> {
+    const existingCommission = await client.query<CommissionLedgerRow>(
+      `SELECT id FROM public.wallet_ledger
+       WHERE booking_id = $1 AND entry_type = 'commission_due'`,
+      [booking.id],
+    );
+    if (existingCommission.rows[0]) {
+      return;
+    }
+
     const commissionResult = await client.query<CommissionRow>(
       `INSERT INTO public.wallet_ledger (
          provider_id, booking_id, entry_type, amount_pkr
@@ -79,33 +148,30 @@ export class WalletService {
       [booking.id, commission.amount_pkr],
     );
 
-    const profileResult = await client.query<WalletProfileRow>(
-      `UPDATE public.provider_profiles
-       SET wallet_balance_pkr = wallet_balance_pkr + $2::numeric,
-           is_locked = CASE
-             WHEN wallet_balance_pkr + $2::numeric >= credit_limit_pkr THEN TRUE
-             ELSE is_locked
-           END,
-           is_online = CASE
-             WHEN wallet_balance_pkr + $2::numeric >= credit_limit_pkr THEN FALSE
-             ELSE is_online
-           END,
-           updated_at = NOW()
-       WHERE user_id = $1
-       RETURNING wallet_balance_pkr, credit_limit_pkr, is_locked, is_online`,
-      [booking.provider_id, commission.amount_pkr],
+    await this.addCommissionBalance(
+      client,
+      booking.provider_id,
+      commission.amount_pkr,
+      false,
     );
-    if (!profileResult.rows[0]) {
-      throw new NotFoundException('Provider wallet profile was not found.');
-    }
   }
 
   async getMyWallet(user: AuthenticatedUser) {
     this.assertProvider(user);
     const profileResult = await this.database.query<WalletProfileRow>(
-      `SELECT wallet_balance_pkr, credit_limit_pkr, is_locked, is_online
-       FROM public.provider_profiles
-       WHERE user_id = $1`,
+      `SELECT profile.wallet_balance_pkr, profile.picked_customers_count,
+              COALESCE(
+                profile.commission_block_limit_pkr,
+                settings.commission_block_limit_pkr
+              ) AS commission_block_limit_pkr,
+              COALESCE(
+                profile.commission_block_limit_picked_count,
+                settings.commission_block_limit_picked_count
+              ) AS commission_block_limit_picked_count,
+              profile.is_locked, profile.is_online
+       FROM public.provider_profiles AS profile
+       CROSS JOIN public.platform_commission_settings AS settings
+       WHERE profile.user_id = $1 AND settings.id = 1`,
       [user.id],
     );
     const profile = profileResult.rows[0];
@@ -124,7 +190,13 @@ export class WalletService {
 
     return {
       wallet_balance_pkr: Number(profile.wallet_balance_pkr),
-      credit_limit_pkr: Number(profile.credit_limit_pkr),
+      picked_customers_count: profile.picked_customers_count,
+      commission_block_limit_pkr:
+        profile.commission_block_limit_pkr === null
+          ? null
+          : Number(profile.commission_block_limit_pkr),
+      commission_block_limit_picked_count:
+        profile.commission_block_limit_picked_count,
       is_locked: profile.is_locked,
       is_online: profile.is_online,
       ledger: ledgerResult.rows.map((entry) => ({
@@ -147,7 +219,9 @@ export class WalletService {
 
     return this.database.transaction(async (client) => {
       const profileResult = await client.query<WalletProfileRow>(
-        `SELECT wallet_balance_pkr, credit_limit_pkr, is_locked, is_online
+        `SELECT wallet_balance_pkr, picked_customers_count,
+                commission_block_limit_pkr,
+                commission_block_limit_picked_count, is_locked, is_online
          FROM public.provider_profiles
          WHERE user_id = $1
          FOR UPDATE`,
@@ -173,14 +247,12 @@ export class WalletService {
       const updateResult = await client.query<WalletProfileRow>(
         `UPDATE public.provider_profiles
          SET wallet_balance_pkr = wallet_balance_pkr - $2::numeric,
-             is_locked = CASE
-               WHEN wallet_balance_pkr - $2::numeric < credit_limit_pkr THEN FALSE
-               ELSE is_locked
-             END,
              updated_at = NOW()
          WHERE user_id = $1
            AND wallet_balance_pkr >= $2::numeric
-         RETURNING wallet_balance_pkr, credit_limit_pkr, is_locked, is_online`,
+         RETURNING wallet_balance_pkr, picked_customers_count,
+                   commission_block_limit_pkr,
+                   commission_block_limit_picked_count, is_locked, is_online`,
         [providerId, payment.amount_pkr],
       );
       const updatedProfile = updateResult.rows[0];
@@ -211,7 +283,13 @@ export class WalletService {
 
       return {
         wallet_balance_pkr: Number(updatedProfile.wallet_balance_pkr),
-        credit_limit_pkr: Number(updatedProfile.credit_limit_pkr),
+        picked_customers_count: updatedProfile.picked_customers_count,
+        commission_block_limit_pkr:
+          updatedProfile.commission_block_limit_pkr === null
+            ? null
+            : Number(updatedProfile.commission_block_limit_pkr),
+        commission_block_limit_picked_count:
+          updatedProfile.commission_block_limit_picked_count,
         is_locked: updatedProfile.is_locked,
         is_online: updatedProfile.is_online,
         ledger_entry: {
@@ -220,6 +298,81 @@ export class WalletService {
         },
       };
     });
+  }
+
+  private async addCommissionBalance(
+    client: PoolClient,
+    providerId: string,
+    amountPkr: string,
+    incrementPickedCount: boolean,
+  ): Promise<void> {
+    const result = await client.query<WalletProfileRow>(
+      `UPDATE public.provider_profiles AS profile
+       SET wallet_balance_pkr = profile.wallet_balance_pkr + $2::numeric,
+           picked_customers_count = profile.picked_customers_count
+             + CASE WHEN $3::boolean THEN 1 ELSE 0 END,
+           is_locked = CASE
+             WHEN (
+               COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               ) IS NOT NULL
+               AND profile.wallet_balance_pkr + $2::numeric >= COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               )
+             )
+             OR (
+               COALESCE(
+                 profile.commission_block_limit_picked_count,
+                 settings.commission_block_limit_picked_count
+               ) IS NOT NULL
+               AND profile.picked_customers_count
+                 + CASE WHEN $3::boolean THEN 1 ELSE 0 END >= COALESCE(
+                   profile.commission_block_limit_picked_count,
+                   settings.commission_block_limit_picked_count
+                 )
+             )
+               THEN TRUE
+             ELSE profile.is_locked
+           END,
+           is_online = CASE
+             WHEN (
+               COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               ) IS NOT NULL
+               AND profile.wallet_balance_pkr + $2::numeric >= COALESCE(
+                 profile.commission_block_limit_pkr,
+                 settings.commission_block_limit_pkr
+               )
+             )
+             OR (
+               COALESCE(
+                 profile.commission_block_limit_picked_count,
+                 settings.commission_block_limit_picked_count
+               ) IS NOT NULL
+               AND profile.picked_customers_count
+                 + CASE WHEN $3::boolean THEN 1 ELSE 0 END >= COALESCE(
+                   profile.commission_block_limit_picked_count,
+                   settings.commission_block_limit_picked_count
+                 )
+             )
+               THEN FALSE
+             ELSE profile.is_online
+           END,
+           updated_at = NOW()
+       FROM public.platform_commission_settings AS settings
+       WHERE profile.user_id = $1 AND settings.id = 1
+       RETURNING profile.wallet_balance_pkr, profile.picked_customers_count,
+                 profile.commission_block_limit_pkr,
+                 profile.commission_block_limit_picked_count,
+                 profile.is_locked, profile.is_online`,
+      [providerId, amountPkr, incrementPickedCount],
+    );
+    if (!result.rows[0]) {
+      throw new NotFoundException('Provider wallet profile was not found.');
+    }
   }
 
   private assertProvider(user: AuthenticatedUser): void {

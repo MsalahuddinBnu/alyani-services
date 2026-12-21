@@ -14,8 +14,8 @@ let CategoriesController = class CategoriesController {
     constructor(categoriesService) {
         this.categoriesService = categoriesService;
     }
-    findActive() {
-        return this.categoriesService.findActive();
+    findAll() {
+        return this.categoriesService.findAll();
     }
 };
 __decorate([
@@ -23,7 +23,7 @@ __decorate([
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
-], CategoriesController.prototype, "findActive", null);
+], CategoriesController.prototype, "findAll", null);
 CategoriesController = __decorate([
     Controller('categories'),
     __metadata("design:paramtypes", [CategoriesService])

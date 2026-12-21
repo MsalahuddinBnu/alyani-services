@@ -16,7 +16,8 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { AdminService } from './admin.service.js';
 import { ReviewKycDto } from './dto/review-kyc.dto.js';
 import { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
-import { UpdateProviderCreditLimitDto } from './dto/update-provider-credit-limit.dto.js';
+import { UpdateCommissionSettingsDto } from './dto/update-commission-settings.dto.js';
+import { UpdateProviderCommissionLimitsDto } from './dto/update-provider-commission-limits.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 let AdminController = class AdminController {
     adminService;
@@ -32,11 +33,17 @@ let AdminController = class AdminController {
     getBookings() {
         return this.adminService.getBookings();
     }
+    getCommissionSettings() {
+        return this.adminService.getCommissionSettings();
+    }
+    updateCommissionSettings(update) {
+        return this.adminService.updateCommissionSettings(update);
+    }
     updateCategoryCommission(categoryId, update) {
         return this.adminService.updateCategoryCommission(categoryId, update);
     }
-    updateProviderCreditLimit(userId, update) {
-        return this.adminService.updateProviderCreditLimit(userId, update);
+    updateProviderCommissionLimits(userId, update) {
+        return this.adminService.updateProviderCommissionLimits(userId, update);
     }
     settleProvider(userId, payment) {
         return this.adminService.settleProvider(userId, payment);
@@ -67,6 +74,19 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "getBookings", null);
 __decorate([
+    Get('commission-settings'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getCommissionSettings", null);
+__decorate([
+    Patch('commission-settings'),
+    __param(0, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [UpdateCommissionSettingsDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "updateCommissionSettings", null);
+__decorate([
     Patch('categories/:id/commission'),
     __param(0, Param('id', ParseIntPipe)),
     __param(1, Body()),
@@ -75,13 +95,13 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "updateCategoryCommission", null);
 __decorate([
-    Patch('providers/:userId/credit-limit'),
+    Patch('providers/:userId/commission-limits'),
     __param(0, Param('userId', ParseUUIDPipe)),
     __param(1, Body()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, UpdateProviderCreditLimitDto]),
+    __metadata("design:paramtypes", [String, UpdateProviderCommissionLimitsDto]),
     __metadata("design:returntype", void 0)
-], AdminController.prototype, "updateProviderCreditLimit", null);
+], AdminController.prototype, "updateProviderCommissionLimits", null);
 __decorate([
     Post('providers/:userId/settle'),
     __param(0, Param('userId', ParseUUIDPipe)),

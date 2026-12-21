@@ -7,22 +7,19 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { Type } from 'class-transformer';
-import { IsBoolean, IsNumber, Min, ValidateIf, } from 'class-validator';
-export class UpdateProviderCreditLimitDto {
-    credit_limit_pkr;
-    is_locked;
+import { IsIn, IsString, MinLength } from 'class-validator';
+import { AuthRole } from '../auth.types.js';
+export class GoogleSignInDto {
+    id_token;
+    role;
 }
 __decorate([
-    ValidateIf((_object, value) => value !== undefined),
-    Type(() => Number),
-    IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 }),
-    Min(0.01),
-    __metadata("design:type", Number)
-], UpdateProviderCreditLimitDto.prototype, "credit_limit_pkr", void 0);
+    IsString(),
+    MinLength(1),
+    __metadata("design:type", String)
+], GoogleSignInDto.prototype, "id_token", void 0);
 __decorate([
-    ValidateIf((_object, value) => value !== undefined),
-    IsBoolean(),
-    __metadata("design:type", Boolean)
-], UpdateProviderCreditLimitDto.prototype, "is_locked", void 0);
-//# sourceMappingURL=update-provider-credit-limit.dto.js.map
+    IsIn([AuthRole.Customer, AuthRole.Provider]),
+    __metadata("design:type", String)
+], GoogleSignInDto.prototype, "role", void 0);
+//# sourceMappingURL=google-sign-in.dto.js.map

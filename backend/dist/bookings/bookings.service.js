@@ -156,6 +156,12 @@ let BookingsService = class BookingsService {
             if (!accepted) {
                 throw new Error('Booking acceptance returned no row.');
             }
+            await this.walletService.recordAcceptedBooking(client, {
+                id: booking.id,
+                provider_id: user.id,
+                category_id: booking.category_id,
+                offered_amount_pkr: Number(booking.offered_price_pkr),
+            });
             await this.notifications.notifyUser(client, booking.customer_id, {
                 title_en: 'Provider accepted your booking',
                 title_ur: 'پرووائیڈر نے آپ کی بکنگ قبول کر لی',
@@ -280,6 +286,12 @@ let BookingsService = class BookingsService {
             await client.query(`UPDATE public.booking_bids
          SET status = CASE WHEN id = $2 THEN 'accepted' ELSE 'rejected' END
          WHERE booking_id = $1 AND status = 'pending'`, [booking.id, bid.id]);
+            await this.walletService.recordAcceptedBooking(client, {
+                id: booking.id,
+                provider_id: bid.provider_id,
+                category_id: booking.category_id,
+                offered_amount_pkr: Number(bid.offered_price_pkr),
+            });
             return {
                 booking_id: booking.id,
                 provider_id: bid.provider_id,
@@ -342,6 +354,7 @@ let BookingsService = class BookingsService {
     }
     async getBookingForUpdate(client, bookingId) {
         const result = await client.query(`SELECT id, customer_id, provider_id, category_id, pricing_mode,
+              offered_price_pkr,
               status, agreed_price_pkr, quoted_price_pkr, quote_approved
        FROM public.bookings
        WHERE id = $1

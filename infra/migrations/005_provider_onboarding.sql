@@ -1,0 +1,7 @@
+BEGIN;
+
+ALTER TABLE public.provider_profiles
+    ADD COLUMN IF NOT EXISTS city VARCHAR,
+    ADD COLUMN IF NOT EXISTS onboarding_complete BOOLEAN NOT NULL DEFAULT FALSE;
+
+COMMIT;

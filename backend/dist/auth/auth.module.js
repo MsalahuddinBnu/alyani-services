@@ -14,6 +14,8 @@ import { AuthService } from './auth.service.js';
 import { AdminOnlyGuard } from './admin-only.guard.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { JwtStrategy } from './jwt.strategy.js';
+import { UsersController } from './users.controller.js';
+import { GoogleTokenVerifier } from './google-token-verifier.js';
 let AuthModule = class AuthModule {
 };
 AuthModule = __decorate([
@@ -26,7 +28,7 @@ AuthModule = __decorate([
                 useFactory: (configService) => {
                     const secret = configService.get('JWT_SECRET');
                     if (!secret) {
-                        throw new Error('JWT_SECRET is missing from the repository-root .env file.');
+                        throw new Error('JWT_SECRET environment variable is required.');
                     }
                     return {
                         secret,
@@ -35,8 +37,14 @@ AuthModule = __decorate([
                 },
             }),
         ],
-        controllers: [AuthController],
-        providers: [AuthService, AdminOnlyGuard, JwtAuthGuard, JwtStrategy],
+        controllers: [AuthController, UsersController],
+        providers: [
+            AuthService,
+            GoogleTokenVerifier,
+            AdminOnlyGuard,
+            JwtAuthGuard,
+            JwtStrategy,
+        ],
         exports: [AdminOnlyGuard, JwtAuthGuard],
     })
 ], AuthModule);

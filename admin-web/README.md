@@ -29,8 +29,13 @@ on port 3000. Use the same phone passed to `seed:admin`; development OTP is
 phone (or `NEXT_PUBLIC_DEV_ADMIN_PHONE`). It does not create or promote admin
 accounts.
 
-The dashboard provides pending KYC review, category commission/base-fee editing,
-provider credit-limit and lock controls, and admin-recorded wallet settlements.
+The dashboard provides pending KYC review (including provider city and selected
+service category), all service-category commission/base-fee settings, global
+and per-provider unpaid commission limits (PKR and picked-customer count),
+flat lead-fee settings, provider lock controls, and wallet settlement/unblock
+actions. Providers are blocked from accepting requests when either enabled
+limit is reached. Record payment first; the separate admin unblock action
+requires a zero balance and resets the picked-customer count.
 The dashboard calls the NestJS API directly from the browser; it does not host
 or bundle the backend. For Vercel, set `NEXT_PUBLIC_API_URL` to the deployed
 backend's base URL (for example, `https://api.example.com`) in the admin-web

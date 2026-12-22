@@ -2,9 +2,14 @@
 
 :root {
   color-scheme: dark;
-  --background: #060d1a;
+  --background: #070d1a;
+  --card-bg: #101c30;
+  --secondary-card: #0d192b;
+  --card-border: #203047;
   --foreground: #eff8f7;
   --accent: #00f5d4;
+  --sky-accent: #38bdf8;
+  --purple-accent: #a78bfa;
 }
 
 @theme inline {
@@ -12,6 +17,44 @@
   --color-foreground: var(--foreground);
   --color-accent: var(--accent);
   --font-sans: Arial, Helvetica, sans-serif;
+}
+
+@property --alyani-border-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes alyani-border-spin {
+  to {
+    --alyani-border-angle: 360deg;
+  }
+}
+
+.alyani-shimmer-card {
+  position: relative;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--alyani-border-angle),
+    rgba(32, 48, 71, 0.9) 0deg,
+    rgba(0, 245, 212, 0.72) 55deg,
+    rgba(56, 189, 248, 0.45) 105deg,
+    rgba(32, 48, 71, 0.9) 165deg,
+    rgba(32, 48, 71, 0.9) 360deg
+  );
+  animation: alyani-border-spin 7s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alyani-shimmer-card {
+    animation: none;
+    background: linear-gradient(
+      135deg,
+      rgba(0, 245, 212, 0.4),
+      rgba(32, 48, 71, 0.9) 50%,
+      rgba(56, 189, 248, 0.35)
+    );
+  }
 }
 
 * {

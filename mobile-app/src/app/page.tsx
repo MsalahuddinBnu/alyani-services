@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { GoogleLogin } from "@react-oauth/google";
+import { CategoryIconBadge, NavIcon } from "@/components/CategoryIcons";
 import { CityPickerTrigger } from "@/components/CityPickerModal";
 import { getCategoryFormKind } from "@/lib/pakistan-cities";
 
@@ -203,11 +204,13 @@ const text = {
     continueWithGoogle: "Continue with Google",
     quickLogin: "Quick Dev Login",
     home: "Home",
-    book: "Book service",
-    active: "My bookings",
+    book: "Book",
+    bookServiceHero: "Book a service",
+    active: "Bookings",
     profile: "Profile",
     partnerHome: "Provider",
     jobs: "Available jobs",
+    jobsNav: "Jobs",
     welcome: "Trusted home services in Pakistan",
     selectService: "Choose a service",
     bookNow: "Book this service",
@@ -253,11 +256,13 @@ const text = {
     continueWithGoogle: "گوگل کے ساتھ جاری رکھیں",
     quickLogin: "فوری ڈیو لاگ اِن",
     home: "ہوم",
-    book: "سروس بک کریں",
-    active: "میری بکنگز",
+    book: "بک کریں",
+    bookServiceHero: "سروس بک کریں",
+    active: "بکنگز",
     profile: "پروفائل",
     partnerHome: "پرووائیڈر",
     jobs: "دستیاب کام",
+    jobsNav: "کام",
     welcome: "پاکستان میں قابلِ اعتماد ہوم سروسز",
     selectService: "سروس منتخب کریں",
     bookNow: "یہ سروس بک کریں",
@@ -424,18 +429,6 @@ async function requestNotificationPermission() {
   } catch (requestError) {
     console.error("Could not request notification permission.", requestError);
   }
-}
-
-function Icon({ name }: { name: string }) {
-  const icons: Record<string, string> = {
-    home: "⌂",
-    book: "+",
-    active: "▣",
-    profile: "◉",
-    jobs: "▤",
-    dashboard: "◈",
-  };
-  return <span aria-hidden="true" className="text-lg leading-none">{icons[name] ?? "•"}</span>;
 }
 
 function MobileNotificationCenter({
@@ -888,33 +881,44 @@ export default function Home() {
       cancelled = true;
       window.removeEventListener("beforeinstallprompt", installListener);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-      setPushState("unsupported");
-      return;
-    }
-    if (window.Notification.permission === "denied") {
-      setPushState("denied");
-      return;
-    }
-    if (window.Notification.permission === "granted") {
-      if (!("PushManager" in window)) {
-        setPushState("enabled");
+    let cancelled = false;
+    const syncPushState = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+        setPushState("unsupported");
         return;
       }
-      void navigator.serviceWorker.ready
-        .then((reg) => reg.pushManager.getSubscription())
-        .then((sub) => {
-          setPushState(sub || !webPushPublicKey ? "enabled" : "default");
-        })
-        .catch(() => setPushState("default"));
-      return;
-    }
-    setPushState("default");
+      if (window.Notification.permission === "denied") {
+        setPushState("denied");
+        return;
+      }
+      if (window.Notification.permission === "granted") {
+        if (!("PushManager" in window)) {
+          setPushState("enabled");
+          return;
+        }
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          if (!cancelled) {
+            setPushState(sub || !webPushPublicKey ? "enabled" : "default");
+          }
+        } catch {
+          if (!cancelled) setPushState("default");
+        }
+        return;
+      }
+      setPushState("default");
+    };
+    void syncPushState();
+    return () => {
+      cancelled = true;
+    };
   }, [webPushPublicKey, token]);
 
   async function requestLocation(options?: { syncProvider?: boolean }) {
@@ -961,7 +965,16 @@ export default function Home() {
     if (!token || !user || (user.role === "provider" && providerOnboardingRequired)) {
       return;
     }
-    void requestLocation({ syncProvider: user.role === "provider" });
+    let cancelled = false;
+    const syncInitialLocation = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      await requestLocation({ syncProvider: user.role === "provider" });
+    };
+    void syncInitialLocation();
+    return () => {
+      cancelled = true;
+    };
     // Trigger automatic geolocation whenever dashboard opens for customer or provider.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, user?.id, user?.role, providerOnboardingRequired]);
@@ -1008,31 +1021,34 @@ export default function Home() {
 
   const selectedBookingCategoryId = selectedBookingCategory?.id;
   useEffect(() => {
-    if (role !== "customer" || !selectedBookingCategoryId) {
-      setCategoryProviders([]);
-      return;
-    }
     let cancelled = false;
-    setLoadingProviders(true);
-    const locationQuery =
-      deviceLocation && !manualCitySelected
-        ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10&city=${encodeURIComponent(fallbackCity)}`
-        : `city=${encodeURIComponent(fallbackCity)}`;
-    void apiRequest<NearbyProvider[]>(
-      `/providers/nearby?${locationQuery}&category_id=${selectedBookingCategoryId}`,
-    )
-      .then((providers) => {
+    const loadCategoryProviders = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      if (role !== "customer" || !selectedBookingCategoryId) {
+        setCategoryProviders([]);
+        return;
+      }
+      setLoadingProviders(true);
+      try {
+        const locationQuery =
+          deviceLocation && !manualCitySelected
+            ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10&city=${encodeURIComponent(fallbackCity)}`
+            : `city=${encodeURIComponent(fallbackCity)}`;
+        const providers = await apiRequest<NearbyProvider[]>(
+          `/providers/nearby?${locationQuery}&category_id=${selectedBookingCategoryId}`,
+        );
         if (!cancelled) setCategoryProviders(providers);
-      })
-      .catch((requestError) => {
+      } catch (requestError) {
         if (!cancelled) {
           console.error("Could not load category providers.", requestError);
           setCategoryProviders([]);
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoadingProviders(false);
-      });
+      }
+    };
+    void loadCategoryProviders();
     return () => {
       cancelled = true;
     };
@@ -1196,12 +1212,14 @@ export default function Home() {
   }, [token, activeBookingId, activeBookingPricingMode, activeBookingStatus, role]);
 
   useEffect(() => {
-    if (!token || !chatJobId) {
-      setChatJobMessages([]);
-      return;
-    }
     let cancelled = false;
     const loadJobChat = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      if (!token || !chatJobId) {
+        setChatJobMessages([]);
+        return;
+      }
       try {
         const result = await apiRequest<Message[]>(
           `/bookings/${chatJobId}/messages`,
@@ -1215,6 +1233,11 @@ export default function Home() {
       }
     };
     void loadJobChat();
+    if (!token || !chatJobId) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(() => void loadJobChat(), 5000);
     return () => {
       cancelled = true;
@@ -2118,7 +2141,7 @@ export default function Home() {
         ]
       : [
           { id: "dashboard", label: t.partnerHome, icon: "dashboard" },
-          { id: "jobs", label: t.jobs, icon: "jobs" },
+          { id: "jobs", label: t.jobsNav, icon: "jobs" },
           { id: "active", label: t.active, icon: "active" },
           { id: "profile", label: t.profile, icon: "profile" },
         ];
@@ -2402,7 +2425,7 @@ export default function Home() {
         className="relative flex min-h-screen items-center justify-center overflow-hidden px-5 py-10"
         dir={language === "ur" ? "rtl" : "ltr"}
       >
-        <section className="relative z-10 w-full max-w-lg rounded-[2rem] border border-white/10 bg-[#0A1424]/95 p-6 shadow-2xl shadow-black/30 sm:p-8">
+        <section className="relative z-10 w-full max-w-lg rounded-[2rem] border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-6 shadow-2xl shadow-black/40 sm:p-8">
           <div className="mb-7 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
@@ -2617,75 +2640,103 @@ export default function Home() {
 
         {role === "customer" && tab === "home" && (
           <section className="space-y-5">
-            <div className="overflow-hidden rounded-[1.7rem] border border-[#00F5D4]/15 bg-gradient-to-br from-[#0C2A34] via-[#0A1928] to-[#0A1424] p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#00F5D4]">
-                PAKISTAN
-              </p>
-              <h2 className="mt-3 max-w-xs text-2xl font-bold leading-tight">
-                {t.welcome}
-              </h2>
-              <p className="mt-2 text-sm text-slate-400">
-                Verified local professionals, fair prices, easy booking.
-              </p>
-              <button
-                className="mt-5 rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C]"
-                onClick={() => navigate("new")}
-                type="button"
-              >
-                {t.book}
-              </button>
+            <div className="alyani-shimmer-card rounded-[1.75rem] shadow-xl shadow-black/40">
+              <div className="relative overflow-hidden rounded-[calc(1.75rem-1px)] bg-gradient-to-br from-[#101C30] via-[#0D192B] to-[#070D1A] p-5">
+                <div className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full bg-[#00F5D4]/10 blur-2xl" />
+                <div className="pointer-events-none absolute -bottom-10 left-10 h-28 w-28 rounded-full bg-[#38BDF8]/10 blur-2xl" />
+                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#00F5D4]">
+                  PAKISTAN
+                </p>
+                <h2 className="mt-2.5 max-w-xs text-2xl font-bold leading-tight text-white">
+                  {t.welcome}
+                </h2>
+                <p className="mt-2 text-sm text-slate-300/85">
+                  Verified local professionals, fair prices, easy booking.
+                </p>
+                <button
+                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#00F5D4] px-5 py-3 text-sm font-bold text-[#04101C] shadow-lg shadow-[#00F5D4]/20 transition hover:bg-[#49ffe6]"
+                  onClick={() => navigate("new")}
+                  type="button"
+                >
+                  {t.bookServiceHero}
+                </button>
+              </div>
             </div>
             <div>
               <div className="mb-3 flex items-end justify-between">
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#38BDF8]">
                     Service catalog
                   </p>
-                  <h2 className="mt-1 text-lg font-bold">{t.selectService}</h2>
+                  <h2 className="mt-1 text-lg font-bold text-white">
+                    {t.selectService}
+                  </h2>
                 </div>
-                <span className="text-xs text-slate-500">
+                <span className="rounded-full border border-[#203047] bg-[#0D192B] px-2.5 py-1 text-xs font-semibold text-slate-300">
                   {categories.length} services
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2.5">
-                {homeCategories.map((category) => (
-                  <button
-                    className="group flex flex-col items-center justify-between rounded-2xl border border-white/[0.08] bg-[#0B1325] p-3 text-center transition hover:border-[#00F5D4]/45 hover:bg-[#0F1A31] disabled:cursor-not-allowed disabled:opacity-40"
-                    disabled={!category.is_active}
-                    key={category.id}
-                    onClick={() => {
-                      setSelectedCategoryId(String(category.id));
-                      setOfferedPrice(
-                        category.pricing_mode === "bidding" ? "" : "500",
-                      );
-                      navigate("new");
-                    }}
-                    type="button"
-                  >
-                    <span className="grid h-10 w-10 place-items-center rounded-xl bg-[#00F5D4]/10 text-[#00F5D4] transition group-hover:bg-[#00F5D4]/20">
-                      <CategorySvgIcon slug={category.slug} />
-                    </span>
-                    <span className="mt-2 line-clamp-2 text-xs font-bold leading-tight text-slate-100">
-                      {categoryName(category, language)}
-                    </span>
-                    <span className="mt-1.5 text-[10px] font-semibold text-[#00F5D4]">
-                      {!category.is_active
-                        ? "Soon"
-                        : category.pricing_mode === "fixed_visit"
-                          ? `${formatPkr(category.base_visit_fee_pkr)}`
-                          : language === "ur"
-                            ? "بولی"
-                            : "Bidding"}
-                    </span>
-                    {category.is_active && (
-                      <span className="mt-1 rounded-full bg-white/[0.05] px-2 py-0.5 text-[9px] text-slate-400">
-                        {nearbyCounts[category.id] ?? 0} nearby
+              <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+                {homeCategories.map((category) => {
+                  const isSelected = selectedCategoryId === String(category.id);
+                  const cardButton = (
+                    <button
+                      className={`group flex h-full min-h-[146px] w-full flex-col items-center justify-between rounded-[calc(1rem-1px)] p-2.5 text-center transition disabled:cursor-not-allowed disabled:opacity-45 sm:p-3 ${
+                        isSelected
+                          ? "bg-gradient-to-b from-[#13223A] to-[#0D192B]"
+                          : "border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] shadow-md shadow-black/25 hover:border-[#00F5D4]/45 hover:from-[#14233C] hover:to-[#101C30]"
+                      }`}
+                      disabled={!category.is_active}
+                      onClick={() => {
+                        setSelectedCategoryId(String(category.id));
+                        setOfferedPrice(
+                          category.pricing_mode === "bidding" ? "" : "500",
+                        );
+                        navigate("new");
+                      }}
+                      type="button"
+                    >
+                      <CategoryIconBadge slug={category.slug} />
+                      <span className="mt-2 line-clamp-2 w-full text-[11px] font-bold leading-snug text-slate-100 sm:text-xs">
+                        {categoryName(category, language)}
                       </span>
-                    )}
-                  </button>
-                ))}
+                      <div className="mt-2 flex w-full flex-col items-center gap-1">
+                        <span className="text-[10px] font-bold text-[#00F5D4]">
+                          {!category.is_active
+                            ? "Soon"
+                            : category.pricing_mode === "fixed_visit"
+                              ? `${formatPkr(category.base_visit_fee_pkr)}`
+                              : language === "ur"
+                                ? "بولی"
+                                : "Bidding"}
+                        </span>
+                        {category.is_active && (
+                          <span className="max-w-full truncate rounded-full border border-[#203047] bg-[#070D1A]/80 px-2 py-0.5 text-[9px] font-medium text-slate-300">
+                            {nearbyCounts[category.id] ?? 0} nearby
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+
+                  if (isSelected) {
+                    return (
+                      <div
+                        className="alyani-shimmer-card h-full rounded-2xl shadow-lg shadow-[#00F5D4]/10"
+                        key={category.id}
+                      >
+                        {cardButton}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="h-full" key={category.id}>
+                      {cardButton}
+                    </div>
+                  );
+                })}
                 {homeCategories.length === 0 && (
-                  <p className="col-span-3 rounded-2xl border border-white/10 p-4 text-sm text-slate-400">
+                  <p className="col-span-3 rounded-2xl border border-[#203047] bg-[#101C30] p-4 text-sm text-slate-400">
                     Service categories are loading or unavailable.
                   </p>
                 )}
@@ -2696,9 +2747,9 @@ export default function Home() {
 
         {role === "customer" && tab === "new" && (
           <section className="space-y-4">
-            <div className="rounded-2xl border border-[#00F5D4]/20 bg-[#0D1930] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <div className="flex items-start justify-between gap-3">
-                <SectionHeading eyebrow="New request" title={t.book} />
+                <SectionHeading eyebrow="New request" title={t.bookServiceHero} />
                 <CityPickerTrigger
                   city={fallbackCity}
                   compact
@@ -3070,13 +3121,13 @@ export default function Home() {
               </form>
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#0D1930] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <div className="flex items-center justify-between gap-3">
                 <SectionHeading
                   eyebrow={fallbackCity}
                   title={`Verified ${selectedBookingCategory ? categoryName(selectedBookingCategory, language) : ""} Pros`}
                 />
-                <span className="rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
+                <span className="rounded-full border border-[#00F5D4]/25 bg-[#00F5D4]/10 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
                   {categoryProviders.length} found
                 </span>
               </div>
@@ -3089,7 +3140,7 @@ export default function Home() {
                   Searching verified providers...
                 </p>
               ) : categoryProviders.length === 0 ? (
-                <div className="mt-4 rounded-xl border border-white/10 bg-[#070D1A]/70 p-4 text-center">
+                <div className="mt-4 rounded-xl border border-[#203047] bg-[#070D1A]/75 p-4 text-center">
                   <p className="text-sm font-semibold text-slate-200">
                     No verified providers listed in {fallbackCity} yet
                   </p>
@@ -3101,7 +3152,7 @@ export default function Home() {
                 <div className="mt-4 space-y-3">
                   {categoryProviders.map((provider) => (
                     <article
-                      className="rounded-2xl border border-white/10 bg-[#142541]/70 p-4"
+                      className="rounded-2xl border border-[#203047] bg-[#0D192B] p-4 shadow-md shadow-black/25"
                       key={provider.user_id}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -3187,7 +3238,7 @@ export default function Home() {
                 </p>
               </div>
             )}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <SectionHeading eyebrow="Provider dashboard" title="Availability" />
@@ -3217,7 +3268,7 @@ export default function Home() {
                         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                           selected
                             ? "border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]"
-                            : "border-white/10 bg-[#070D1A] text-slate-400 hover:border-white/25 hover:text-slate-200"
+                            : "border-[#203047] bg-[#070D1A] text-slate-400 hover:border-slate-500 hover:text-slate-200"
                         }`}
                         key={category.id}
                         onClick={() =>
@@ -3257,7 +3308,7 @@ export default function Home() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <SectionHeading
@@ -3314,7 +3365,7 @@ export default function Home() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <SectionHeading eyebrow={t.wallet} title="Commission balance" />
               <div className="mt-4 flex items-end justify-between gap-3">
                 <div>
@@ -3363,7 +3414,7 @@ export default function Home() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+            <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <SectionHeading eyebrow={t.kyc} title="Provider verification" />
               <p className="mt-2 text-sm text-slate-400">
                 Verification status:{" "}
@@ -3406,7 +3457,7 @@ export default function Home() {
               <Notice kind="warning">Go online from your dashboard to see matching jobs.</Notice>
             )}
             {availableJobs.length === 0 ? (
-              <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-7 text-center">
+              <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-7 text-center shadow-lg shadow-black/25">
                 <p className="font-semibold">No matching open jobs</p>
                 <p className="mt-2 text-sm text-slate-500">
                   New jobs within 10 km or in {fallbackCity} will appear here.
@@ -3466,7 +3517,7 @@ export default function Home() {
         )}
 
         {tab === "profile" && (
-          <section className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+          <section className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
             <SectionHeading eyebrow="Account" title={user.full_name} />
             <p className="mt-2 text-sm text-slate-400">
               {user.phone ?? user.email}
@@ -3490,29 +3541,31 @@ export default function Home() {
         )}
       </div>
 
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-[#081321]/95 px-2 pb-[env(safe-area-inset-bottom)] pt-2 backdrop-blur-xl">
-        <div className="mx-auto grid max-w-lg grid-cols-4">
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#203047] bg-[#0D192B]/95 px-2 pb-[env(safe-area-inset-bottom)] pt-1.5 backdrop-blur-xl">
+        <div className="mx-auto grid max-w-lg grid-cols-4 gap-1">
           {navItems.map((item) => (
             <button
               aria-current={tab === item.id ? "page" : undefined}
-              className={`relative flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-semibold transition ${
-                tab === item.id ? "text-[#00F5D4]" : "text-slate-500"
+              className={`relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-semibold transition ${
+                tab === item.id
+                  ? "bg-[#00F5D4]/[0.08] text-[#00F5D4]"
+                  : "text-slate-400 hover:text-slate-200"
               }`}
               key={item.id}
               onClick={() => navigate(item.id)}
               type="button"
             >
               <span className="relative inline-flex items-center justify-center">
-                <Icon name={item.icon} />
+                <NavIcon name={item.icon} />
                 {role === "provider" &&
                   item.id === "jobs" &&
                   availableJobs.length > 0 && (
-                    <span className="absolute -right-4 -top-1.5 min-w-[1.15rem] rounded-full bg-[#00F5D4] px-1 py-0.5 text-center text-[10px] font-extrabold leading-none text-[#04101C]">
+                    <span className="absolute -right-3.5 -top-1.5 min-w-[1.1rem] rounded-full bg-[#00F5D4] px-1 py-0.5 text-center text-[9px] font-extrabold leading-none text-[#04101C]">
                       {availableJobs.length}
                     </span>
                   )}
               </span>
-              {item.label}
+              <span className="max-w-full truncate">{item.label}</span>
             </button>
           ))}
         </div>
@@ -3593,75 +3646,123 @@ function ActiveBookingView({
         </button>
       </div>
       {!activeBooking ? (
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-8 text-center">
+        <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-8 text-center shadow-xl shadow-black/25">
           <p className="font-semibold">{t.noBookings}</p>
           {role === "customer" && (
-            <p className="mt-2 text-sm text-slate-500">
+            <p className="mt-2 text-sm text-slate-400">
               Choose a service from Home to get started.
             </p>
           )}
         </div>
       ) : (
         <>
-          <article className="rounded-2xl border border-[#00F5D4]/15 bg-[#0B1325] p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs text-slate-500">{activeBooking.category_name}</p>
-                <h2 className="mt-1 text-lg font-bold">{activeBooking.address_text}</h2>
+          <div className="alyani-shimmer-card rounded-2xl shadow-xl shadow-black/35">
+            <article className="rounded-[calc(1rem-1px)] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#38BDF8]">
+                    {activeBooking.category_name}
+                  </p>
+                  <h2 className="mt-1 text-lg font-bold text-white">
+                    {activeBooking.address_text}
+                  </h2>
+                </div>
+                <span className="shrink-0 rounded-full border border-[#00F5D4]/30 bg-[#00F5D4]/15 px-3 py-1 text-xs font-bold capitalize text-[#00F5D4]">
+                  {activeBooking.status === "accepted"
+                    ? t.acceptedBadge
+                    : statusLabel(activeBooking.status)}
+                </span>
               </div>
-              <span className="rounded-full bg-[#00F5D4]/15 px-3 py-1 text-xs font-bold capitalize text-[#00F5D4]">
-                {activeBooking.status === "accepted"
-                  ? t.acceptedBadge
-                  : statusLabel(activeBooking.status)}
-              </span>
-            </div>
-            <BookingStepTracker status={activeBooking.status} />
-            <p className="mt-4 text-sm leading-6 text-slate-300">
-              {cleanDescription(activeBooking.description)}
-            </p>
-            {role === "customer" &&
-              activeBooking.delivery_mode === "direct" &&
-              ["searching", "bidding"].includes(activeBooking.status) &&
-              !activeBooking.provider_id && (
-                <button
-                  className="mt-3 w-full rounded-xl border border-[#00F5D4]/35 bg-[#00F5D4]/10 px-4 py-2.5 text-xs font-bold text-[#00F5D4] hover:bg-[#00F5D4] hover:text-[#04101C] disabled:opacity-50"
-                  disabled={busy}
-                  onClick={() => onBroadcastBooking?.()}
-                  type="button"
-                >
-                  Broadcast to All Nearby {activeBooking.category_name} Pros
-                </button>
+              <BookingStepTracker status={activeBooking.status} />
+              <p className="mt-4 text-sm leading-6 text-slate-300">
+                {cleanDescription(activeBooking.description)}
+              </p>
+              {role === "customer" &&
+                activeBooking.delivery_mode === "direct" &&
+                ["searching", "bidding"].includes(activeBooking.status) &&
+                !activeBooking.provider_id && (
+                  <button
+                    className="mt-3 w-full rounded-xl border border-[#00F5D4]/35 bg-[#00F5D4]/10 px-4 py-2.5 text-xs font-bold text-[#00F5D4] hover:bg-[#00F5D4] hover:text-[#04101C] disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => onBroadcastBooking?.()}
+                    type="button"
+                  >
+                    Broadcast to All Nearby {activeBooking.category_name} Pros
+                  </button>
+                )}
+              <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-[#203047] bg-[#070D1A]/80 p-3 text-sm">
+                <div>
+                  <p className="text-xs text-slate-400">
+                    {activeBooking.pricing_mode === "bidding"
+                      ? language === "ur"
+                        ? "متوقع بجٹ"
+                        : "Expected budget"
+                      : language === "ur"
+                        ? "وزٹ فیس"
+                        : "Visit fee"}
+                  </p>
+                  <p className="mt-1 font-semibold text-white">
+                    {formatPkr(activeBooking.offered_price_pkr)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-400">Final quote</p>
+                  <p className="mt-1 font-semibold text-[#00F5D4]">
+                    {activeBooking.quoted_price_pkr === null
+                      ? "Not quoted"
+                      : formatPkr(activeBooking.quoted_price_pkr)}
+                  </p>
+                </div>
+              </div>
+
+              {!["completed", "cancelled", "disputed"].includes(
+                activeBooking.status,
+              ) && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#203047] pt-3.5">
+                  {role === "provider" &&
+                  !["searching", "bidding"].includes(activeBooking.status) ? (
+                    <p className="flex-1 text-[11px] leading-4 text-rose-200/80">
+                      Commission stays due unless Admin waives; &gt;2 cancels suspends account.
+                    </p>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">
+                      Need to change plans?
+                    </span>
+                  )}
+                  <button
+                    className="ms-auto inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition hover:brightness-110 disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => onCancelBooking?.()}
+                    style={{
+                      color: "#FF4D6D",
+                      borderColor: "rgba(255, 77, 109, 0.45)",
+                      backgroundColor: "rgba(255, 77, 109, 0.12)",
+                    }}
+                    type="button"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2.2"
+                      viewBox="0 0 24 24"
+                    >
+                      <path d="M18 6 6 18M6 6l12 12" />
+                    </svg>
+                    <span>Cancel booking</span>
+                  </button>
+                </div>
               )}
-            <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-[#060D1A]/75 p-3 text-sm">
-              <div>
-                <p className="text-xs text-slate-500">
-                  {activeBooking.pricing_mode === "bidding"
-                    ? language === "ur"
-                      ? "متوقع بجٹ"
-                      : "Expected budget"
-                    : language === "ur"
-                      ? "وزٹ فیس"
-                      : "Visit fee"}
-                </p>
-                <p className="mt-1 font-semibold">
-                  {formatPkr(activeBooking.offered_price_pkr)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500">Final quote</p>
-                <p className="mt-1 font-semibold text-[#00F5D4]">
-                  {activeBooking.quoted_price_pkr === null
-                    ? "Not quoted"
-                    : formatPkr(activeBooking.quoted_price_pkr)}
-                </p>
-              </div>
-            </div>
-          </article>
+            </article>
+          </div>
 
           {role === "provider" &&
             !["searching", "bidding"].includes(activeBooking.status) &&
             activeBooking.customer_phone && (
-              <article className="rounded-2xl border border-[#00F5D4]/25 bg-[#0B1325] p-4">
+              <article className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-400">Customer unlocked</p>
@@ -3697,7 +3798,7 @@ function ActiveBookingView({
           {role === "customer" &&
             activeBooking.pricing_mode === "bidding" &&
             activeBooking.status === "bidding" && (
-              <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#0B1325] p-4">
+              <article className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25">
                 <h3 className="font-bold text-white">
                   Provider Offers ({bids.length})
                 </h3>
@@ -3766,7 +3867,7 @@ function ActiveBookingView({
             )}
 
           {role === "customer" && activeBooking.provider_id && (
-            <article className="rounded-2xl border border-[#00F5D4]/25 bg-[#0A1424] p-4">
+            <article className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -3841,7 +3942,7 @@ function ActiveBookingView({
           {role === "provider" &&
             ["accepted", "arrived"].includes(activeBooking.status) && (
             <form
-              className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#0A1424] p-4"
+              className="space-y-3 rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25"
               onSubmit={onSubmitQuote}
             >
               <h3 className="font-semibold">Your service quote</h3>
@@ -3905,7 +4006,7 @@ function ActiveBookingView({
             </ActionButton>
           )}
 
-          <article className="rounded-2xl border border-white/[0.08] bg-[#0B1325] p-4">
+          <article className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold">{t.chat}</h3>
               {["searching", "bidding"].includes(activeBooking.status) && (
@@ -3956,25 +4057,6 @@ function ActiveBookingView({
               </button>
             </form>
           </article>
-
-          {!["completed", "cancelled", "disputed"].includes(activeBooking.status) && (
-            <div className="rounded-2xl border border-rose-400/20 bg-rose-400/[0.05] p-4">
-              {role === "provider" &&
-                !["searching", "bidding"].includes(activeBooking.status) && (
-                  <p className="mb-3 text-xs text-rose-200/80">
-                    Cancelling an accepted job does not waive commission unless approved by Admin. Cancelling more than 2 accepted jobs suspends your account.
-                  </p>
-                )}
-              <button
-                className="w-full rounded-xl border border-rose-400/30 px-4 py-2.5 text-xs font-bold text-rose-200 hover:bg-rose-400/10 disabled:opacity-50"
-                disabled={busy}
-                onClick={() => onCancelBooking?.()}
-                type="button"
-              >
-                Cancel booking
-              </button>
-            </div>
-          )}
         </>
       )}
 
@@ -3985,7 +4067,7 @@ function ActiveBookingView({
           </h3>
           {otherCandidates.map((booking) => (
             <button
-              className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-[#0A1424] p-3 text-left"
+              className="flex w-full items-center justify-between rounded-xl border border-[#203047] bg-[#0D192B] p-3 text-left transition hover:border-[#00F5D4]/40"
               key={booking.id}
               onClick={() => onChoose(booking.id)}
               type="button"
@@ -4161,38 +4243,42 @@ function ProviderJobCard({
     Number.isFinite(parsedCounter) &&
     parsedCounter >= 0;
 
-  return (
-    <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#070D1A]/90 p-4 shadow-lg shadow-black/20">
+  const cardBody = (
+    <article
+      className={
+        job.is_direct_request
+          ? "rounded-[calc(1rem-1px)] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4"
+          : "rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25"
+      }
+    >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#00F5D4]/10 text-[#00F5D4]">
-            <CategorySvgIcon slug={job.category_slug ?? ""} />
-          </span>
-          <div>
+        <div className="flex items-start gap-3">
+          <CategoryIconBadge size="sm" slug={job.category_slug ?? ""} />
+          <div className="min-w-0">
             <h3 className="font-bold text-white">{job.category_name}</h3>
             <p className="mt-0.5 text-xs text-slate-400">{job.address_text}</p>
           </div>
         </div>
-        <span className="shrink-0 rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
+        <span className="shrink-0 rounded-full border border-[#00F5D4]/30 bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
           {formatPkr(job.offered_price_pkr)}
         </span>
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-        <span className="rounded-full bg-[#00F5D4]/10 px-2.5 py-0.5 font-semibold text-[#00F5D4]">
+        <span className="rounded-full border border-[#38BDF8]/25 bg-[#38BDF8]/10 px-2.5 py-0.5 font-semibold text-[#38BDF8]">
           {job.distance_km !== null
             ? `${job.distance_km.toFixed(1)} km away`
             : `City: ${job.city || fallbackCity}`}
         </span>
         {job.is_direct_request && (
-          <span className="rounded-full border border-[#00F5D4]/35 bg-[#00F5D4]/15 px-2.5 py-0.5 font-bold text-[#00F5D4]">
+          <span className="rounded-full border border-[#A78BFA]/35 bg-[#A78BFA]/15 px-2.5 py-0.5 font-bold text-[#A78BFA]">
             Direct Request
           </span>
         )}
-        <span className="rounded-full bg-white/[0.05] px-2.5 py-0.5 text-slate-400">
+        <span className="rounded-full border border-[#203047] bg-[#070D1A]/75 px-2.5 py-0.5 text-slate-300">
           {job.pricing_mode === "bidding" ? "Bidding" : "Fixed Visit"}
         </span>
-        <span className="text-[11px] text-slate-500">
+        <span className="text-[11px] text-slate-400">
           Phone & exact address unlock after accept
         </span>
       </div>
@@ -4204,7 +4290,7 @@ function ProviderJobCard({
       <div className="mt-4 space-y-2.5">
         <div className="flex gap-2">
           <button
-            className="flex-1 rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
+            className="flex-1 rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] shadow-md shadow-[#00F5D4]/15 transition hover:bg-[#49ffe6] disabled:opacity-50"
             disabled={busy || !isVerified}
             onClick={() => onAccept()}
             type="button"
@@ -4216,7 +4302,7 @@ function ProviderJobCard({
               : t.acceptAndOpenMap}
           </button>
           <button
-            className="rounded-xl border border-white/15 px-3.5 py-3 text-xs font-semibold text-slate-200 hover:border-[#00F5D4]/40"
+            className="rounded-xl border border-[#203047] bg-[#070D1A]/75 px-3.5 py-3 text-xs font-semibold text-slate-200 transition hover:border-[#00F5D4]/40"
             onClick={onToggleChat}
             type="button"
           >
@@ -4226,7 +4312,7 @@ function ProviderJobCard({
 
         <div className="flex gap-2">
           <input
-            className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0B1325] px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-[#00F5D4]/50"
+            className="min-h-10 min-w-0 flex-1 rounded-xl border border-[#203047] bg-[#070D1A] px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-[#00F5D4]/50"
             min="0"
             onChange={(event) => setCounterOffer(event.target.value)}
             placeholder="Counter-offer PKR (optional)"
@@ -4246,11 +4332,11 @@ function ProviderJobCard({
       </div>
 
       {chatOpen && (
-        <div className="mt-3 rounded-xl border border-white/10 bg-[#0B1325] p-3">
+        <div className="mt-3 rounded-xl border border-[#203047] bg-[#070D1A]/85 p-3">
           <p className="mb-2 text-[11px] font-semibold text-amber-200">
             In-App Chat · Phone numbers are blocked until accepted
           </p>
-          <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg bg-[#070D1A] p-2.5">
+          <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg bg-[#0D192B] p-2.5">
             {chatMessages.length === 0 ? (
               <p className="py-2 text-center text-xs text-slate-500">
                 Ask about job details before accepting.
@@ -4272,7 +4358,7 @@ function ProviderJobCard({
           </div>
           <form className="mt-2 flex gap-2" onSubmit={onSendChat}>
             <input
-              className="min-h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#070D1A] px-2.5 text-xs text-white outline-none placeholder:text-slate-500"
+              className="min-h-9 min-w-0 flex-1 rounded-lg border border-[#203047] bg-[#0D192B] px-2.5 text-xs text-white outline-none placeholder:text-slate-500"
               onChange={(event) => onChatDraftChange(event.target.value)}
               placeholder={t.message}
               value={chatDraft}
@@ -4289,6 +4375,15 @@ function ProviderJobCard({
       )}
     </article>
   );
+
+  if (job.is_direct_request) {
+    return (
+      <div className="alyani-shimmer-card rounded-2xl shadow-xl shadow-black/30">
+        {cardBody}
+      </div>
+    );
+  }
+  return cardBody;
 }
 
 function NotificationEnableCard({
@@ -4371,67 +4466,6 @@ function BookingStepTracker({ status }: { status: string }) {
         );
       })}
     </div>
-  );
-}
-
-function CategorySvgIcon({ slug }: { slug: string }) {
-  const s = slug.toLowerCase();
-  if (s.includes("ac") || s.includes("cool") || s.includes("fridge")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (s.includes("electr") || s.includes("solar") || s.includes("ups")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (s.includes("plumb") || s.includes("water") || s.includes("tank")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M12 2.5C12 2.5 6 9.5 6 14a6 6 0 0 0 12 0c0-4.5-6-11.5-6-11.5Z" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (s.includes("paint") || s.includes("whitewash")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <rect height="6" rx="1.5" width="14" x="4" y="3" />
-        <path d="M18 6h2v5l-8 2v8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (s.includes("clean") || s.includes("maid") || s.includes("pest")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3Z" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (s.includes("car") || s.includes("mech") || s.includes("auto") || s.includes("bike")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M5 16l1.5-6h11L19 16M4 16h16v3H4v-3Z" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="7.5" cy="19" r="1.5" />
-        <circle cx="16.5" cy="19" r="1.5" />
-      </svg>
-    );
-  }
-  if (s.includes("brick") || s.includes("sand") || s.includes("cement") || s.includes("construct") || s.includes("mason") || s.includes("material")) {
-    return (
-      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-        <path d="M3 7h18M3 13h18M3 19h18M9 7v6M15 13v6" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 

@@ -343,12 +343,19 @@ async function apiRequest<T>(
   }
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const response = await fetch(`${getApiUrl()}${path}`, {
-    ...options,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${getApiUrl()}${path}`, {
+      ...options,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new Error(
+      "Cannot reach Alyani server. Please check your internet connection or try again in a moment.",
+    );
+  }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const body = payload as { message?: string | string[] } | null;

@@ -1,13 +1,42 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { PoolClient, QueryResultRow } from 'pg';
-import webPush from 'web-push';
+import * as webPush from 'web-push';
 import { DatabaseService } from '../database/database.service.js';
 import type { PushSubscribeDto } from './dto/push-subscribe.dto.js';
 import type {
   NotificationContent,
   UserNotification,
 } from './notifications.types.js';
+
+interface WebPushClient {
+  setVapidDetails: (
+    subject: string,
+    publicKey: string,
+    privateKey: string,
+  ) => void;
+  sendNotification: typeof webPush.sendNotification;
+}
+
+function resolveWebPushClient(): WebPushClient | null {
+  try {
+    const mod = webPush as unknown as Partial<WebPushClient> & {
+      default?: Partial<WebPushClient>;
+    };
+    const candidate =
+      mod && typeof mod.sendNotification === 'function' ? mod : mod?.default;
+    if (
+      candidate &&
+      typeof candidate.setVapidDetails === 'function' &&
+      typeof candidate.sendNotification === 'function'
+    ) {
+      return candidate as WebPushClient;
+    }
+  } catch {
+    // Guard against unexpected module interop failures in serverless runtimes
+  }
+  return null;
+}
 
 interface NotificationRow extends QueryResultRow, UserNotification {}
 
@@ -25,6 +54,7 @@ interface PushSubscriptionRow extends QueryResultRow {
 @Injectable()
 export class NotificationsService {
   private readonly webPushConfigured: boolean;
+  private readonly webPushClient: WebPushClient | null;
 
   constructor(
     private readonly database: DatabaseService,
@@ -41,9 +71,14 @@ export class NotificationsService {
       process.env.VAPID_SUBJECT?.trim() ??
       'mailto:support@alyaniservices.pk';
 
-    if (publicKey && privateKey) {
-      webPush.setVapidDetails(subject, publicKey, privateKey);
-      this.webPushConfigured = true;
+    this.webPushClient = resolveWebPushClient();
+    if (publicKey && privateKey && this.webPushClient) {
+      try {
+        this.webPushClient.setVapidDetails(subject, publicKey, privateKey);
+        this.webPushConfigured = true;
+      } catch {
+        this.webPushConfigured = false;
+      }
     } else {
       this.webPushConfigured = false;
     }
@@ -186,7 +221,8 @@ export class NotificationsService {
     userId: string,
     content: NotificationContent,
   ): Promise<void> {
-    if (!this.webPushConfigured) return;
+    if (!this.webPushConfigured || !this.webPushClient) return;
+    const client = this.webPushClient;
     try {
       const subs = await this.database.query<PushSubscriptionRow>(
         `SELECT id, endpoint, p256dh, auth
@@ -207,7 +243,7 @@ export class NotificationsService {
       await Promise.all(
         subs.rows.map(async (sub) => {
           try {
-            await webPush.sendNotification(
+            await client.sendNotification(
               {
                 endpoint: sub.endpoint,
                 keys: { p256dh: sub.p256dh, auth: sub.auth },

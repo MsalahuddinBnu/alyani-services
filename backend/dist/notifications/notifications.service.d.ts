@@ -6,6 +6,7 @@ import type { NotificationContent, UserNotification } from './notifications.type
 export declare class NotificationsService {
     private readonly database;
     private readonly webPushConfigured;
+    private readonly webPushClient;
     constructor(database: DatabaseService, configService?: ConfigService);
     getForUser(userId: string): Promise<UserNotification[]>;
     markRead(userId: string, notificationId: string): Promise<UserNotification>;

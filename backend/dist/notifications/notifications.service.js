@@ -9,11 +9,26 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import webPush from 'web-push';
+import * as webPush from 'web-push';
 import { DatabaseService } from '../database/database.service.js';
+function resolveWebPushClient() {
+    try {
+        const mod = webPush;
+        const candidate = mod && typeof mod.sendNotification === 'function' ? mod : mod?.default;
+        if (candidate &&
+            typeof candidate.setVapidDetails === 'function' &&
+            typeof candidate.sendNotification === 'function') {
+            return candidate;
+        }
+    }
+    catch {
+    }
+    return null;
+}
 let NotificationsService = class NotificationsService {
     database;
     webPushConfigured;
+    webPushClient;
     constructor(database, configService) {
         this.database = database;
         const publicKey = configService?.get('VAPID_PUBLIC_KEY')?.trim() ??
@@ -23,9 +38,15 @@ let NotificationsService = class NotificationsService {
         const subject = configService?.get('VAPID_SUBJECT')?.trim() ??
             process.env.VAPID_SUBJECT?.trim() ??
             'mailto:support@alyaniservices.pk';
-        if (publicKey && privateKey) {
-            webPush.setVapidDetails(subject, publicKey, privateKey);
-            this.webPushConfigured = true;
+        this.webPushClient = resolveWebPushClient();
+        if (publicKey && privateKey && this.webPushClient) {
+            try {
+                this.webPushClient.setVapidDetails(subject, publicKey, privateKey);
+                this.webPushConfigured = true;
+            }
+            catch {
+                this.webPushConfigured = false;
+            }
         }
         else {
             this.webPushConfigured = false;
@@ -117,8 +138,9 @@ let NotificationsService = class NotificationsService {
         }
     }
     async sendWebPushToUser(userId, content) {
-        if (!this.webPushConfigured)
+        if (!this.webPushConfigured || !this.webPushClient)
             return;
+        const client = this.webPushClient;
         try {
             const subs = await this.database.query(`SELECT id, endpoint, p256dh, auth
          FROM public.push_subscriptions
@@ -134,7 +156,7 @@ let NotificationsService = class NotificationsService {
             });
             await Promise.all(subs.rows.map(async (sub) => {
                 try {
-                    await webPush.sendNotification({
+                    await client.sendNotification({
                         endpoint: sub.endpoint,
                         keys: { p256dh: sub.p256dh, auth: sub.auth },
                     }, payload);

@@ -3,6 +3,8 @@ export interface NotificationContent {
   title_ur: string;
   body_en: string;
   body_ur: string;
+  event_key?: string;
+  booking_id?: string | null;
 }
 
 export interface UserNotification extends NotificationContent {

@@ -175,9 +175,12 @@ type User = {
 };
 type AuthResponse = {
   access_token: string;
+  refresh_token?: string;
   user: User;
   provider_onboarding_complete: boolean;
 };
+type AuthMode = "signin" | "signup" | "forgot" | "reset";
+type PushState = "checking" | "enabled" | "default" | "denied" | "unsupported";
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -286,6 +289,49 @@ const text = {
   },
 } satisfies Record<Language, Record<string, string>>;
 
+const REFRESH_STORAGE_KEY = "alyani_refresh_token";
+const SOUND_MUTE_KEY = "alyani_sound_muted";
+
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function playNotificationChime() {
+  if (typeof window === "undefined") return;
+  try {
+    if (window.localStorage.getItem(SOUND_MUTE_KEY) === "true") return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1174.66, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.26);
+    window.setTimeout(() => void ctx.close().catch(() => undefined), 350);
+  } catch {
+    // Autoplay blocked or audio unavailable
+  }
+}
+
 async function apiRequest<T>(
   path: string,
   token?: string,
@@ -300,6 +346,7 @@ async function apiRequest<T>(
   const response = await fetch(`${getApiUrl()}${path}`, {
     ...options,
     headers,
+    credentials: "include",
     cache: "no-store",
   });
   const payload: unknown = await response.json().catch(() => null);
@@ -375,16 +422,22 @@ function Icon({ name }: { name: string }) {
 
 function MobileNotificationCenter({
   language,
+  onOpenBooking,
   token,
   text,
 }: {
   language: Language;
+  onOpenBooking?: (bookingId?: string | null) => void;
   token: string;
   text: Record<string, string>;
 }) {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [banner, setBanner] = useState<AppNotification | null>(null);
+  const [muted, setMuted] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.localStorage.getItem(SOUND_MUTE_KEY) === "true";
+  });
   const [error, setError] = useState("");
   const seenIds = useRef(new Set<string>());
   const hasLoaded = useRef(false);
@@ -393,7 +446,7 @@ function MobileNotificationCenter({
     let cancelled = false;
     let running = false;
     const poll = async () => {
-      if (running) return;
+      if (running || document.hidden) return;
       running = true;
       try {
         const next = await apiRequest<AppNotification[]>("/notifications", token);
@@ -411,6 +464,7 @@ function MobileNotificationCenter({
 
         if (fresh.length > 0) {
           setBanner(fresh[0] ?? null);
+          playNotificationChime();
           if (
             "Notification" in window &&
             window.Notification.permission === "granted" &&
@@ -457,12 +511,33 @@ function MobileNotificationCenter({
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 4000);
+    const timer = window.setInterval(() => void poll(), 5000);
+    const onVisible = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [language, text.notificationError, token]);
+
+  useEffect(() => {
+    if (!banner) return;
+    const autoDismiss = window.setTimeout(() => setBanner(null), 6500);
+    return () => window.clearTimeout(autoDismiss);
+  }, [banner]);
+
+  function toggleMute() {
+    setMuted((current) => {
+      const next = !current;
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(SOUND_MUTE_KEY, String(next));
+      }
+      return next;
+    });
+  }
 
   async function markAsRead(notificationId: string) {
     try {
@@ -528,10 +603,17 @@ function MobileNotificationCenter({
           )}
         </button>
         {isOpen && (
-          <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#0A1424] shadow-2xl">
-            <h2 className="border-b border-white/[0.08] px-4 py-3 text-sm font-semibold">
-              {text.notifications}
-            </h2>
+          <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#0D1930] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+              <h2 className="text-sm font-semibold">{text.notifications}</h2>
+              <button
+                className="rounded-lg border border-white/10 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-[#00F5D4]/40 hover:text-[#00F5D4]"
+                onClick={toggleMute}
+                type="button"
+              >
+                {muted ? "Sound Off" : "Sound On"}
+              </button>
+            </div>
             {error && (
               <p className="px-4 py-3 text-xs text-rose-200" role="alert">
                 {error}
@@ -577,21 +659,33 @@ function MobileNotificationCenter({
       </div>
       {banner && (
         <div
-          className="fixed inset-x-4 top-[4.5rem] z-[60] mx-auto max-w-lg rounded-2xl border border-[#00F5D4]/30 bg-[#0A1424] p-4 shadow-xl"
+          className="fixed inset-x-4 top-[4.5rem] z-[60] mx-auto max-w-lg animate-pulse rounded-2xl border border-[#00F5D4]/45 bg-[#0D1930] p-4 shadow-2xl shadow-[#00F5D4]/10"
           role="status"
         >
           <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold">
-                {language === "ur" ? banner.title_ur : banner.title_en}
-              </p>
-              <p className="mt-1 text-xs leading-5 text-slate-300">
-                {language === "ur" ? banner.body_ur : banner.body_en}
-              </p>
-            </div>
+            <button
+              className="flex flex-1 items-start gap-3 text-left"
+              onClick={() => {
+                onOpenBooking?.((banner as unknown as { booking_id?: string | null }).booking_id);
+                void markAsRead(banner.id);
+              }}
+              type="button"
+            >
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#00F5D4]/15 text-[#00F5D4]">
+                🔔
+              </span>
+              <div>
+                <p className="text-sm font-bold text-white">
+                  {language === "ur" ? banner.title_ur : banner.title_en}
+                </p>
+                <p className="mt-1 text-xs leading-5 text-slate-300">
+                  {language === "ur" ? banner.body_ur : banner.body_en}
+                </p>
+              </div>
+            </button>
             <button
               aria-label={text.dismiss}
-              className="text-xs text-[#00F5D4]"
+              className="shrink-0 text-xs font-semibold text-[#00F5D4]"
               onClick={() => setBanner(null)}
               type="button"
             >
@@ -609,7 +703,17 @@ export default function Home() {
   const [role, setRole] = useState<Role>("customer");
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [authInitializing, setAuthInitializing] = useState(true);
+  const [authMode, setAuthMode] = useState<AuthMode>("signin");
+  const [authFullName, setAuthFullName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authConfirmPassword, setAuthConfirmPassword] = useState("");
+  const [authResetToken, setAuthResetToken] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [devAuthBypassAvailable, setDevAuthBypassAvailable] = useState(false);
+  const [webPushPublicKey, setWebPushPublicKey] = useState<string | null>(null);
+  const [pushState, setPushState] = useState<PushState>("checking");
   const [providerOnboardingRequired, setProviderOnboardingRequired] =
     useState(false);
   const [onboardingFullName, setOnboardingFullName] = useState("");
@@ -694,18 +798,77 @@ export default function Home() {
           );
         }
       });
-    void apiRequest<{ dev_auth_bypass: boolean }>("/auth/options")
+    void apiRequest<{
+      dev_auth_bypass: boolean;
+      web_push_public_key?: string | null;
+    }>("/auth/options")
       .then((options) => {
-        if (!cancelled) setDevAuthBypassAvailable(options.dev_auth_bypass);
+        if (!cancelled) {
+          setDevAuthBypassAvailable(options.dev_auth_bypass);
+          setWebPushPublicKey(options.web_push_public_key ?? null);
+        }
       })
       .catch((optionsError: unknown) => {
         console.error("Could not load authentication options.", optionsError);
       });
+
+    // Restore persistent session on startup (cookie + fallback refresh token)
+    const savedRefresh =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(REFRESH_STORAGE_KEY)
+        : null;
+    void apiRequest<AuthResponse>("/auth/refresh", undefined, {
+      method: "POST",
+      body: JSON.stringify(
+        savedRefresh ? { refresh_token: savedRefresh } : {},
+      ),
+    })
+      .then((response) => {
+        if (!cancelled) {
+          acceptAuth(response);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && typeof window !== "undefined") {
+          window.localStorage.removeItem(REFRESH_STORAGE_KEY);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthInitializing(false);
+      });
+
     return () => {
       cancelled = true;
       window.removeEventListener("beforeinstallprompt", installListener);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+      setPushState("unsupported");
+      return;
+    }
+    if (window.Notification.permission === "denied") {
+      setPushState("denied");
+      return;
+    }
+    if (window.Notification.permission === "granted") {
+      if (!("PushManager" in window)) {
+        setPushState("enabled");
+        return;
+      }
+      void navigator.serviceWorker.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => {
+          setPushState(sub || !webPushPublicKey ? "enabled" : "default");
+        })
+        .catch(() => setPushState("default"));
+      return;
+    }
+    setPushState("default");
+  }, [webPushPublicKey, token]);
 
   async function requestLocation(options?: { syncProvider?: boolean }) {
     setLocationStatus("requesting");
@@ -872,7 +1035,10 @@ export default function Home() {
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const refreshLiveData = async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
       try {
         const nextBookings = await apiRequest<Booking[]>("/bookings/mine", token);
         if (cancelled) return;
@@ -897,18 +1063,21 @@ export default function Home() {
         }
       } catch (requestError) {
         if (!cancelled) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Could not refresh live booking data.",
-          );
+          console.error("Could not refresh live booking data.", requestError);
         }
+      } finally {
+        inFlight = false;
       }
     };
-    const timer = window.setInterval(() => void refreshLiveData(), 8000);
+    const timer = window.setInterval(() => void refreshLiveData(), 5000);
+    const onVisibility = () => {
+      if (!document.hidden) void refreshLiveData();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [token, user, providerOnboardingRequired]);
 
@@ -980,6 +1149,9 @@ export default function Home() {
   }, [token, chatJobId]);
 
   function acceptAuth(response: AuthResponse) {
+    if (typeof window !== "undefined" && response.refresh_token) {
+      window.localStorage.setItem(REFRESH_STORAGE_KEY, response.refresh_token);
+    }
     setToken(response.access_token);
     setUser(response.user);
     setRole(response.user.role);
@@ -994,6 +1166,187 @@ export default function Home() {
         ? "Complete your provider profile to submit it for review."
         : `Welcome, ${response.user.full_name}.`,
     );
+  }
+
+  async function enablePushNotifications() {
+    if (
+      typeof window === "undefined" ||
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator)
+    ) {
+      setPushState("unsupported");
+      return;
+    }
+    setError("");
+    try {
+      const permission = await window.Notification.requestPermission();
+      if (permission === "denied") {
+        setPushState("denied");
+        return;
+      }
+      if (permission !== "granted") {
+        setPushState("default");
+        return;
+      }
+
+      if (webPushPublicKey && "PushManager" in window && token) {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        const subscription =
+          existing ??
+          (await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(webPushPublicKey),
+          }));
+        const json = subscription.toJSON();
+        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+          throw new Error("Browser returned an incomplete push subscription.");
+        }
+        await apiRequest("/notifications/push-subscribe", token, {
+          method: "POST",
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          }),
+        });
+      }
+      setPushState("enabled");
+      playNotificationChime();
+      setNotice("Real-time notifications are enabled.");
+    } catch (pushError) {
+      setPushState("default");
+      setError(
+        pushError instanceof Error
+          ? pushError.message
+          : "Could not enable push notifications.",
+      );
+    }
+  }
+
+  async function handleEmailAuth(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+
+    if (authMode === "signup") {
+      if (authPassword.length < 8) {
+        setError("Password must be at least 8 characters long.");
+        return;
+      }
+      if (authPassword !== authConfirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+      setBusy(true);
+      try {
+        const response = await apiRequest<AuthResponse>("/auth/register", undefined, {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: authFullName.trim(),
+            email: authEmail.trim(),
+            password: authPassword,
+            role,
+          }),
+        });
+        acceptAuth(response);
+      } catch (requestError) {
+        setError(
+          requestError instanceof Error
+            ? requestError.message
+            : "Account creation failed.",
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (authMode === "forgot") {
+      setBusy(true);
+      try {
+        const result = await apiRequest<{
+          success: boolean;
+          message: string;
+          dev_reset_token?: string;
+        }>("/auth/forgot-password", undefined, {
+          method: "POST",
+          body: JSON.stringify({ email: authEmail.trim() }),
+        });
+        setNotice(result.message);
+        if (result.dev_reset_token) {
+          setAuthResetToken(result.dev_reset_token);
+        }
+        setAuthMode("reset");
+      } catch (requestError) {
+        setError(
+          requestError instanceof Error
+            ? requestError.message
+            : "Could not start password reset.",
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (authMode === "reset") {
+      if (authPassword.length < 8) {
+        setError("New password must be at least 8 characters long.");
+        return;
+      }
+      if (authPassword !== authConfirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+      setBusy(true);
+      try {
+        const result = await apiRequest<{ success: boolean; message: string }>(
+          "/auth/reset-password",
+          undefined,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              token: authResetToken.trim(),
+              new_password: authPassword,
+            }),
+          },
+        );
+        setNotice(result.message);
+        setAuthPassword("");
+        setAuthConfirmPassword("");
+        setAuthMode("signin");
+      } catch (requestError) {
+        setError(
+          requestError instanceof Error
+            ? requestError.message
+            : "Could not reset password.",
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const response = await apiRequest<AuthResponse>("/auth/login", undefined, {
+        method: "POST",
+        body: JSON.stringify({
+          email: authEmail.trim(),
+          password: authPassword,
+          role,
+        }),
+      });
+      acceptAuth(response);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Invalid email or password.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function signInWithGoogle(idToken: string) {
@@ -1086,11 +1439,29 @@ export default function Home() {
   }
 
   async function signOut() {
+    const savedRefresh =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(REFRESH_STORAGE_KEY)
+        : null;
+    try {
+      await apiRequest("/auth/logout", token ?? undefined, {
+        method: "POST",
+        body: JSON.stringify(
+          savedRefresh ? { refresh_token: savedRefresh } : {},
+        ),
+      });
+    } catch {
+      // Always clear local session state even if network is offline
+    }
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(REFRESH_STORAGE_KEY);
+    }
     setToken(null);
     setUser(null);
     setProviderOnboardingRequired(false);
     setBookings([]);
     setMessages([]);
+    setAvailableJobs([]);
     setNotice("");
   }
 
@@ -1483,14 +1854,26 @@ export default function Home() {
           { id: "profile", label: t.profile, icon: "profile" },
         ];
 
+  if (authInitializing) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center bg-[#070D1A] px-5 text-slate-100">
+        <Brand />
+        <div className="mt-6 h-8 w-8 animate-spin rounded-full border-2 border-[#00F5D4]/20 border-t-[#00F5D4]" />
+        <p className="mt-3 text-xs font-semibold tracking-wider text-slate-400">
+          Restoring session...
+        </p>
+      </main>
+    );
+  }
+
   if (!token || !user) {
     return (
       <main
-        className="relative flex min-h-screen items-center justify-center overflow-hidden px-5 py-10"
+        className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#070D1A] px-5 py-10"
         dir={language === "ur" ? "rtl" : "ltr"}
       >
         <div className="pointer-events-none absolute -left-32 top-[-8rem] h-72 w-72 rounded-full bg-[#00F5D4]/10 blur-[100px]" />
-        <section className="relative z-10 w-full max-w-md rounded-[2rem] border border-white/10 bg-[#0A1424]/95 p-6 shadow-2xl shadow-black/30 sm:p-8">
+        <section className="relative z-10 w-full max-w-md rounded-[2rem] border border-white/10 bg-[#0D1930]/95 p-6 shadow-2xl shadow-black/30 sm:p-8">
           <div className="mb-7 flex items-center justify-between">
             <Brand />
             <LanguageToggle language={language} onChange={setLanguage} />
@@ -1503,7 +1886,7 @@ export default function Home() {
             Book a trusted service or join as a service provider.
           </p>
 
-          <div className="mt-6 grid grid-cols-2 gap-2 rounded-xl bg-[#060D1A] p-1">
+          <div className="mt-6 grid grid-cols-2 gap-2 rounded-xl bg-[#070D1A] p-1">
             {(["customer", "provider"] as const).map((nextRole) => (
               <button
                 aria-pressed={role === nextRole}
@@ -1526,6 +1909,9 @@ export default function Home() {
           </div>
 
           <div className="mt-5 space-y-4">
+            {error && <Notice kind="error">{error}</Notice>}
+            {notice && <Notice kind="success">{notice}</Notice>}
+
             <p className="text-center text-sm font-semibold text-slate-300">
               {t.continueWithGoogle}
             </p>
@@ -1549,6 +1935,180 @@ export default function Home() {
                 NEXT_PUBLIC_GOOGLE_CLIENT_ID.
               </Notice>
             )}
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-white/10" />
+              <span className="mx-3 shrink text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Or Email & Password
+              </span>
+              <div className="flex-grow border-t border-white/10" />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#070D1A] p-1 text-xs font-semibold">
+              <button
+                className={`rounded-lg py-2 transition ${
+                  authMode === "signin"
+                    ? "bg-[#142541] text-[#00F5D4]"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                onClick={() => {
+                  setAuthMode("signin");
+                  setError("");
+                }}
+                type="button"
+              >
+                Sign In
+              </button>
+              <button
+                className={`rounded-lg py-2 transition ${
+                  authMode === "signup"
+                    ? "bg-[#142541] text-[#00F5D4]"
+                    : "text-slate-400 hover:text-white"
+                }`}
+                onClick={() => {
+                  setAuthMode("signup");
+                  setError("");
+                }}
+                type="button"
+              >
+                Create Account
+              </button>
+            </div>
+
+            <form className="space-y-3" onSubmit={handleEmailAuth}>
+              {authMode === "signup" && (
+                <Field label="Full Name">
+                  <input
+                    autoComplete="name"
+                    className={inputClass}
+                    minLength={2}
+                    onChange={(event) => setAuthFullName(event.target.value)}
+                    placeholder="e.g. Muhammad Ali"
+                    required
+                    value={authFullName}
+                  />
+                </Field>
+              )}
+
+              {authMode !== "reset" && (
+                <Field label="Email Address">
+                  <input
+                    autoComplete="email"
+                    className={inputClass}
+                    onChange={(event) => setAuthEmail(event.target.value)}
+                    placeholder="you@example.com"
+                    required
+                    type="email"
+                    value={authEmail}
+                  />
+                </Field>
+              )}
+
+              {authMode === "reset" && (
+                <Field label="Reset Token">
+                  <input
+                    className={inputClass}
+                    onChange={(event) => setAuthResetToken(event.target.value)}
+                    placeholder="Paste reset token"
+                    required
+                    value={authResetToken}
+                  />
+                </Field>
+              )}
+
+              {authMode !== "forgot" && (
+                <Field label={authMode === "reset" ? "New Password" : "Password"}>
+                  <div className="relative">
+                    <input
+                      autoComplete={
+                        authMode === "signin"
+                          ? "current-password"
+                          : "new-password"
+                      }
+                      className={`${inputClass} pe-16`}
+                      minLength={authMode === "signin" ? 1 : 8}
+                      onChange={(event) => setAuthPassword(event.target.value)}
+                      placeholder="••••••••"
+                      required
+                      type={showPassword ? "text" : "password"}
+                      value={authPassword}
+                    />
+                    <button
+                      className="absolute inset-y-0 right-3 text-xs font-semibold text-[#00F5D4]"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      type="button"
+                    >
+                      {showPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </Field>
+              )}
+
+              {(authMode === "signup" || authMode === "reset") && (
+                <Field label="Confirm Password">
+                  <input
+                    autoComplete="new-password"
+                    className={inputClass}
+                    minLength={8}
+                    onChange={(event) =>
+                      setAuthConfirmPassword(event.target.value)
+                    }
+                    placeholder="••••••••"
+                    required
+                    type={showPassword ? "text" : "password"}
+                    value={authConfirmPassword}
+                  />
+                </Field>
+              )}
+
+              <PrimaryButton disabled={busy} type="submit">
+                {busy
+                  ? "Please wait..."
+                  : authMode === "signup"
+                    ? "Create Account"
+                    : authMode === "forgot"
+                      ? "Send Reset Token"
+                      : authMode === "reset"
+                        ? "Update Password"
+                        : "Sign In"}
+              </PrimaryButton>
+
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                {authMode === "signin" ? (
+                  <button
+                    className="text-[#00F5D4] hover:underline"
+                    onClick={() => {
+                      setAuthMode("forgot");
+                      setError("");
+                    }}
+                    type="button"
+                  >
+                    Forgot password?
+                  </button>
+                ) : (
+                  <button
+                    className="text-[#00F5D4] hover:underline"
+                    onClick={() => {
+                      setAuthMode("signin");
+                      setError("");
+                    }}
+                    type="button"
+                  >
+                    Back to Sign In
+                  </button>
+                )}
+                {authMode === "forgot" && (
+                  <button
+                    className="text-slate-300 hover:underline"
+                    onClick={() => setAuthMode("reset")}
+                    type="button"
+                  >
+                    Have a reset token?
+                  </button>
+                )}
+              </div>
+            </form>
+
             {devAuthBypassAvailable && (
               <button
                 className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
@@ -1721,6 +2281,10 @@ export default function Home() {
             )}
             <MobileNotificationCenter
               language={language}
+              onOpenBooking={(bookingId) => {
+                if (bookingId) setSelectedBookingId(bookingId);
+                setTab("active");
+              }}
               text={t}
               token={token}
             />
@@ -1744,6 +2308,12 @@ export default function Home() {
 
         {error && <Notice kind="error">{error}</Notice>}
         {notice && <Notice kind="success">{notice}</Notice>}
+
+        <NotificationEnableCard
+          language={language}
+          onEnable={() => void enablePushNotifications()}
+          pushState={pushState}
+        />
 
         {locationStatus === "blocked" && (
           <div className="mb-4 rounded-2xl border border-amber-300/25 bg-amber-300/[0.07] p-4">
@@ -3087,6 +3657,52 @@ function ProviderJobCard({
         </div>
       )}
     </article>
+  );
+}
+
+function NotificationEnableCard({
+  language,
+  onEnable,
+  pushState,
+}: {
+  language: Language;
+  onEnable: () => void;
+  pushState: PushState;
+}) {
+  if (pushState === "checking" || pushState === "enabled") {
+    return null;
+  }
+
+  return (
+    <div className="mb-4 rounded-2xl border border-[#00F5D4]/20 bg-[#0D1930] p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-bold text-white">
+            {language === "ur"
+              ? "فوری اطلاعات فعال کریں"
+              : "Enable Instant Notifications"}
+          </p>
+          <p className="mt-1 text-xs text-slate-300">
+            {pushState === "unsupported"
+              ? "Web Push notifications are not supported in this browser."
+              : pushState === "denied"
+                ? "Notifications are blocked in browser settings. Enable them to receive instant booking and chat alerts."
+                : language === "ur"
+                  ? "نئے کام، قبولیت، اور چیٹ پیغامات کی فوری اطلاع حاصل کریں۔"
+                  : "Get instant alerts for new jobs, provider acceptance, counter-offers, and chat messages."}
+          </p>
+        </div>
+        {pushState === "default" && (
+          <button
+            className="shrink-0 rounded-xl bg-[#00F5D4] px-4 py-2.5 text-xs font-bold text-[#04101C]"
+            onClick={onEnable}
+            type="button"
+          >
+            Enable Notifications
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

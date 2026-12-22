@@ -43,6 +43,24 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+self.addEventListener("push", (event) => {
+  if (!event.data) return;
+  let data = {};
+  try {
+    data = event.data.json();
+  } catch {
+    data = { title: "Alyani Services", body: event.data.text() };
+  }
+  const title = data.title || "Alyani Services";
+  const options = {
+    body: data.body || "You have a new update.",
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    data: { booking_id: data.booking_id || null },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil(

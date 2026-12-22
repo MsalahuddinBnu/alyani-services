@@ -10,9 +10,10 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Controller, Get, Param, ParseUUIDPipe, Patch, UseGuards, } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards, } from '@nestjs/common';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { PushSubscribeDto } from './dto/push-subscribe.dto.js';
 import { NotificationsService } from './notifications.service.js';
 let NotificationsController = class NotificationsController {
     notifications;
@@ -24,6 +25,15 @@ let NotificationsController = class NotificationsController {
     }
     markRead(user, notificationId) {
         return this.notifications.markRead(user.id, notificationId);
+    }
+    markAllRead(user) {
+        return this.notifications.markAllRead(user.id);
+    }
+    subscribePush(user, subscription, req) {
+        return this.notifications.savePushSubscription(user.id, subscription, req.headers['user-agent']);
+    }
+    unsubscribePush(user, endpoint) {
+        return this.notifications.removePushSubscription(user.id, endpoint);
     }
 };
 __decorate([
@@ -41,6 +51,30 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], NotificationsController.prototype, "markRead", null);
+__decorate([
+    Patch('read-all'),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "markAllRead", null);
+__decorate([
+    Post('push-subscribe'),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __param(2, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, PushSubscribeDto, Object]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "subscribePush", null);
+__decorate([
+    Delete('push-unsubscribe'),
+    __param(0, CurrentUser()),
+    __param(1, Body('endpoint')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "unsubscribePush", null);
 NotificationsController = __decorate([
     Controller('notifications'),
     UseGuards(JwtAuthGuard),

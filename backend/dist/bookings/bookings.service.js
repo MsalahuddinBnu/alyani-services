@@ -24,7 +24,7 @@ let BookingsService = class BookingsService {
     }
     async create(user, request) {
         this.assertRole(user, AuthRole.Customer);
-        const categoryResult = await this.database.query(`SELECT id, pricing_mode, base_visit_fee_pkr
+        const categoryResult = await this.database.query(`SELECT id, name_en, name_ur, pricing_mode, base_visit_fee_pkr
        FROM public.service_categories
        WHERE id = $1 AND is_active = TRUE`, [request.category_id]);
         const category = categoryResult.rows[0];
@@ -67,6 +67,54 @@ let BookingsService = class BookingsService {
         const booking = result.rows[0];
         if (!booking) {
             throw new Error('Booking insert returned no row.');
+        }
+        try {
+            const eligibleProviders = await this.database.query(`SELECT DISTINCT pp.user_id
+         FROM public.provider_profiles AS pp
+         JOIN public.users AS u ON u.id = pp.user_id
+         JOIN public.provider_services AS ps
+           ON ps.provider_id = pp.user_id AND ps.category_id = $1
+         WHERE pp.is_online = TRUE
+           AND pp.is_verified = TRUE
+           AND pp.is_locked = FALSE
+           AND u.is_active = TRUE
+           AND (
+             (
+               $2::double precision IS NOT NULL
+               AND $3::double precision IS NOT NULL
+               AND pp.current_location IS NOT NULL
+               AND ST_DWithin(
+                 pp.current_location,
+                 ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography,
+                 10000
+               )
+             )
+             OR (
+               pp.city IS NOT NULL
+               AND TRIM(pp.city) <> ''
+               AND $4::text ILIKE '%' || TRIM(pp.city) || '%'
+             )
+           )`, [
+                category.id,
+                hasCoordinates ? request.lat : null,
+                hasCoordinates ? request.lng : null,
+                addressText,
+            ]);
+            const areaCity = this.maskAddressToAreaCity(addressText);
+            const categoryLabelEn = category.name_en ?? 'Service';
+            const categoryLabelUr = category.name_ur ?? 'سروس';
+            for (const providerRow of eligibleProviders?.rows ?? []) {
+                await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, providerRow.user_id, {
+                    title_en: 'New Service Request Available',
+                    title_ur: 'نئی سروس کی درخواست دستیاب ہے',
+                    body_en: `${categoryLabelEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
+                    body_ur: `${areaCity} میں ${categoryLabelUr} · PKR ${Number(booking.offered_price_pkr)}`,
+                    event_key: `new-booking:${booking.id}:${providerRow.user_id}`,
+                    booking_id: booking.id,
+                });
+            }
+        }
+        catch {
         }
         return {
             ...booking,
@@ -201,6 +249,8 @@ let BookingsService = class BookingsService {
                 title_ur: 'پرووائیڈر نے آپ کی بکنگ قبول کر لی',
                 body_en: 'A provider has accepted your service booking.',
                 body_ur: 'ایک پرووائیڈر نے آپ کی سروس بکنگ قبول کر لی ہے۔',
+                event_key: `booking-accepted:${booking.id}`,
+                booking_id: booking.id,
             });
             return accepted;
         });
@@ -321,6 +371,14 @@ let BookingsService = class BookingsService {
             if (!createdBid) {
                 throw new Error('Bid insert returned no row.');
             }
+            await this.notifications.notifyUser(client, booking.customer_id, {
+                title_en: 'New Counter-Offer Received',
+                title_ur: 'نئی قیمت کی پیشکش موصول ہوئی',
+                body_en: `A provider offered PKR ${Number(createdBid.offered_price_pkr)} for your booking.`,
+                body_ur: `ایک پرووائیڈر نے آپ کی بکنگ کے لیے PKR ${Number(createdBid.offered_price_pkr)} کی پیشکش کی ہے۔`,
+                event_key: `new-bid:${createdBid.id}`,
+                booking_id: booking.id,
+            });
             return {
                 ...createdBid,
                 offered_price_pkr: Number(createdBid.offered_price_pkr),
@@ -363,6 +421,8 @@ let BookingsService = class BookingsService {
                 title_ur: 'آپ کی پیشکش قبول کر لی گئی',
                 body_en: 'The customer accepted your offer. You can now view their phone and address.',
                 body_ur: 'گاہک نے آپ کی پیشکش قبول کر لی ہے۔ اب آپ ان کا فون اور پتہ دیکھ سکتے ہیں۔',
+                event_key: `bid-accepted:${booking.id}:${bid.provider_id}`,
+                booking_id: booking.id,
             });
             return {
                 booking_id: booking.id,

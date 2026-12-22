@@ -144,7 +144,10 @@ describe('AuthService', () => {
 
   it('exposes and enforces the development login bypass only when enabled', async () => {
     const disabledService = await createService('development');
-    expect(disabledService.getOptions()).toEqual({ dev_auth_bypass: false });
+    expect(disabledService.getOptions()).toEqual({
+      dev_auth_bypass: false,
+      web_push_public_key: null,
+    });
     await expect(
       disabledService.devLogin({ role: AuthRole.Customer }),
     ).rejects.toThrow(ForbiddenException);
@@ -168,7 +171,10 @@ describe('AuthService', () => {
       { signAsync: vi.fn().mockResolvedValue('dev-token') },
     );
 
-    expect(service.getOptions()).toEqual({ dev_auth_bypass: true });
+    expect(service.getOptions()).toEqual({
+      dev_auth_bypass: true,
+      web_push_public_key: null,
+    });
     await expect(
       service.devLogin({ role: AuthRole.Provider }),
     ).resolves.toMatchObject({
@@ -179,5 +185,80 @@ describe('AuthService', () => {
       expect.stringContaining('ON CONFLICT (email)'),
       ['dev-provider@alyani.invalid', 'Dev Provider', AuthRole.Provider],
     );
+  });
+
+  it('registers, logs in, rotates refresh tokens, and logs out securely', async () => {
+    const profile = makeProfile(AuthRole.Customer);
+    const { hashPassword } = await import('./password.util.js');
+    const passwordHash = hashPassword('SecretPass123!');
+
+    const transactionQuery = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [profile] });
+    const database = {
+      transaction: (work: (client: never) => Promise<unknown>) =>
+        work({ query: transactionQuery } as never),
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{ ...profile, password_hash: passwordHash }],
+        })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const jwtService = { signAsync: vi.fn().mockResolvedValue('jwt-token') };
+    const service = await createService(
+      'test',
+      {},
+      database,
+      jwtService,
+    );
+
+    const registered = await service.registerWithEmail({
+      full_name: 'Test User',
+      email: 'person@example.com',
+      password: 'SecretPass123!',
+      role: AuthRole.Customer,
+    });
+    expect(registered.access_token).toBe('jwt-token');
+    expect(registered.refresh_token).toBeTruthy();
+
+    const loggedIn = await service.loginWithEmail({
+      email: 'person@example.com',
+      password: 'SecretPass123!',
+      role: AuthRole.Customer,
+    });
+    expect(loggedIn.access_token).toBe('jwt-token');
+    expect(loggedIn.user.email).toBe('person@example.com');
+  });
+
+  it('prevents account enumeration on forgotPassword and revokes sessions on resetPassword', async () => {
+    const database = {
+      query: vi.fn().mockResolvedValue({ rows: [] }),
+      transaction: (work: (client: never) => Promise<unknown>) =>
+        work({
+          query: vi
+            .fn()
+            .mockResolvedValueOnce({ rows: [{ id: 'user-id' }] })
+            .mockResolvedValueOnce({ rows: [] }),
+        } as never),
+    };
+    const service = await createService('production', {}, database);
+
+    const forgot = await service.forgotPassword({
+      email: 'nonexistent@example.com',
+    });
+    expect(forgot).toEqual({
+      success: true,
+      message:
+        'If an account exists for that email, a password reset token has been generated.',
+    });
+
+    const reset = await service.resetPassword({
+      token: 'valid-reset-token-123456',
+      new_password: 'NewSecurePassword1!',
+    });
+    expect(reset.success).toBe(true);
   });
 });

@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { QueryResultRow } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { AuthRole } from '../auth/auth.types.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -80,6 +80,30 @@ export class SocialService {
     if (!savedMessage) {
       throw new Error('Message insert returned no row.');
     }
+
+    const recipientId =
+      user.id === booking.customer_id
+        ? booking.provider_id
+        : booking.customer_id;
+    if (recipientId) {
+      const preview =
+        savedMessage.content.length > 80
+          ? `${savedMessage.content.slice(0, 77)}...`
+          : savedMessage.content;
+      await this.notifications.notifyUser(
+        { query: this.database.query.bind(this.database) } as PoolClient,
+        recipientId,
+        {
+          title_en: 'New Booking Message',
+          title_ur: 'بکنگ کا نیا پیغام',
+          body_en: preview,
+          body_ur: preview,
+          event_key: `chat-msg:${savedMessage.id}`,
+          booking_id: bookingId,
+        },
+      );
+    }
+
     return savedMessage;
   }
 

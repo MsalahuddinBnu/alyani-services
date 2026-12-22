@@ -7,24 +7,31 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException, } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException, } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from './auth.types.js';
 import { GoogleTokenVerifier } from './google-token-verifier.js';
+import { generateOpaqueToken, hashOpaqueToken, hashPassword, verifyPassword, } from './password.util.js';
 const OTP_TTL_MS = 5 * 60 * 1000;
+const REFRESH_TOKEN_TTL_DAYS = 30;
+const RESET_TOKEN_TTL_MINUTES = 30;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_MAX_ATTEMPTS = 8;
 const DEVELOPMENT_OTP = '123456';
 let AuthService = class AuthService {
     database;
     jwtService;
     googleTokenVerifier;
     otpChallenges = new Map();
+    rateLimits = new Map();
     isDevelopmentMode;
     isProductionMode;
     isOtpBypassEnabled;
     isDevAuthBypassEnabled;
     allowedOtpPhones;
+    vapidPublicKey;
     constructor(database, jwtService, googleTokenVerifier, configService) {
         this.database = database;
         this.jwtService = jwtService;
@@ -45,9 +52,216 @@ let AuthService = class AuthService {
             .split(',')
             .map((phone) => phone.trim())
             .filter(Boolean));
+        this.vapidPublicKey =
+            configService.get('VAPID_PUBLIC_KEY')?.trim() || null;
     }
     getOptions() {
-        return { dev_auth_bypass: this.isDevAuthBypassEnabled };
+        return {
+            dev_auth_bypass: this.isDevAuthBypassEnabled,
+            web_push_public_key: this.vapidPublicKey,
+        };
+    }
+    async registerWithEmail(request, userAgent, clientIp) {
+        const email = request.email.trim().toLowerCase();
+        const fullName = request.full_name.trim();
+        if (fullName.length < 2) {
+            throw new BadRequestException('Full name must contain at least 2 characters.');
+        }
+        this.assertNotRateLimited(`register:${clientIp ?? 'unknown'}:${email}`);
+        const passwordHash = hashPassword(request.password);
+        const verificationToken = generateOpaqueToken(24);
+        const verificationTokenHash = hashOpaqueToken(verificationToken);
+        const user = await this.database.transaction(async (client) => {
+            const existing = await client.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active,
+                created_at, password_hash
+         FROM public.users
+         WHERE LOWER(email) = $1
+         FOR UPDATE`, [email]);
+            if (existing.rows[0]) {
+                throw new ConflictException('An account with this email already exists. Please sign in.');
+            }
+            const inserted = await client.query(`INSERT INTO public.users (
+           email, full_name, role, password_hash, email_verified,
+           email_verification_token_hash, email_verification_expires_at
+         )
+         VALUES ($1, $2, $3, $4, FALSE, $5, NOW() + INTERVAL '24 hours')
+         RETURNING id, phone, email, full_name, role, preferred_lang,
+                   is_active, created_at`, [email, fullName, request.role, passwordHash, verificationTokenHash]);
+            const profile = inserted.rows[0];
+            if (!profile) {
+                throw new Error('User registration returned no profile.');
+            }
+            await this.ensureProviderProfile(client, profile);
+            return profile;
+        });
+        return this.createAuthResponse(user, userAgent);
+    }
+    async loginWithEmail(request, userAgent, clientIp) {
+        const email = request.email.trim().toLowerCase();
+        const rateKey = `login:${clientIp ?? 'unknown'}:${email}`;
+        this.assertNotRateLimited(rateKey);
+        const result = await this.database.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active,
+              created_at, password_hash
+       FROM public.users
+       WHERE LOWER(email) = $1`, [email]);
+        const user = result.rows[0];
+        if (!user ||
+            !user.password_hash ||
+            !verifyPassword(request.password, user.password_hash)) {
+            this.recordRateLimitAttempt(rateKey);
+            throw new UnauthorizedException('Invalid email or password.');
+        }
+        if (request.role && user.role !== request.role) {
+            throw new ConflictException(`This account is registered as ${user.role}. Please switch roles to sign in.`);
+        }
+        if (!user.is_active) {
+            throw new ForbiddenException('This account is inactive.');
+        }
+        this.rateLimits.delete(rateKey);
+        const safeProfile = {
+            id: user.id,
+            phone: user.phone,
+            email: user.email,
+            full_name: user.full_name,
+            role: user.role,
+            preferred_lang: user.preferred_lang,
+            is_active: user.is_active,
+            created_at: user.created_at,
+        };
+        return this.createAuthResponse(safeProfile, userAgent);
+    }
+    async forgotPassword(request, clientIp) {
+        const email = request.email.trim().toLowerCase();
+        const rateKey = `forgot:${clientIp ?? 'unknown'}:${email}`;
+        this.assertNotRateLimited(rateKey);
+        this.recordRateLimitAttempt(rateKey);
+        const resetToken = generateOpaqueToken(32);
+        const resetTokenHash = hashOpaqueToken(resetToken);
+        const result = await this.database.query(`UPDATE public.users
+       SET password_reset_token_hash = $2,
+           password_reset_expires_at = NOW() + ($3 || ' minutes')::interval
+       WHERE LOWER(email) = $1 AND is_active = TRUE
+       RETURNING id`, [email, resetTokenHash, String(RESET_TOKEN_TTL_MINUTES)]);
+        const response = {
+            success: true,
+            message: 'If an account exists for that email, a password reset token has been generated.',
+        };
+        if (!this.isProductionMode && result.rows[0]) {
+            response.dev_reset_token = resetToken;
+        }
+        return response;
+    }
+    async resetPassword(request) {
+        const tokenHash = hashOpaqueToken(request.token.trim());
+        const newPasswordHash = hashPassword(request.new_password);
+        return this.database.transaction(async (client) => {
+            const result = await client.query(`UPDATE public.users
+         SET password_hash = $2,
+             password_reset_token_hash = NULL,
+             password_reset_expires_at = NULL
+         WHERE password_reset_token_hash = $1
+           AND password_reset_expires_at > NOW()
+           AND is_active = TRUE
+         RETURNING id`, [tokenHash, newPasswordHash]);
+            const user = result.rows[0];
+            if (!user) {
+                throw new BadRequestException('Invalid or expired password reset token.');
+            }
+            await client.query(`UPDATE public.auth_sessions
+         SET revoked_at = NOW()
+         WHERE user_id = $1 AND revoked_at IS NULL`, [user.id]);
+            return {
+                success: true,
+                message: 'Your password has been updated. Please sign in.',
+            };
+        });
+    }
+    async verifyEmail(token) {
+        const tokenHash = hashOpaqueToken(token.trim());
+        const result = await this.database.query(`UPDATE public.users
+       SET email_verified = TRUE,
+           email_verification_token_hash = NULL,
+           email_verification_expires_at = NULL
+       WHERE email_verification_token_hash = $1
+         AND email_verification_expires_at > NOW()
+       RETURNING id`, [tokenHash]);
+        if (!result.rows[0]) {
+            throw new BadRequestException('Invalid or expired verification token.');
+        }
+        return { success: true };
+    }
+    async getSession(userId) {
+        const user = await this.getProfile(userId);
+        if (!user.is_active) {
+            throw new ForbiddenException('This account is inactive.');
+        }
+        const providerOnboardingComplete = user.role !== AuthRole.Provider ||
+            (await this.isProviderOnboardingComplete(user.id));
+        return {
+            user,
+            provider_onboarding_complete: providerOnboardingComplete,
+        };
+    }
+    async refreshSession(refreshToken, userAgent) {
+        if (!refreshToken) {
+            throw new UnauthorizedException('Refresh token is missing.');
+        }
+        const tokenHash = hashOpaqueToken(refreshToken);
+        const nextRefreshToken = generateOpaqueToken(32);
+        const nextRefreshHash = hashOpaqueToken(nextRefreshToken);
+        const user = await this.database.transaction(async (client) => {
+            const sessionResult = await client.query(`SELECT id, user_id, expires_at, revoked_at
+         FROM public.auth_sessions
+         WHERE refresh_token_hash = $1
+         FOR UPDATE`, [tokenHash]);
+            const session = sessionResult.rows[0];
+            if (!session ||
+                session.revoked_at !== null ||
+                new Date(session.expires_at).getTime() <= Date.now()) {
+                throw new UnauthorizedException('Session expired or revoked.');
+            }
+            await client.query(`UPDATE public.auth_sessions
+         SET refresh_token_hash = $2,
+             user_agent = COALESCE($3, user_agent),
+             expires_at = NOW() + ($4 || ' days')::interval,
+             last_used_at = NOW()
+         WHERE id = $1`, [
+                session.id,
+                nextRefreshHash,
+                userAgent ?? null,
+                String(REFRESH_TOKEN_TTL_DAYS),
+            ]);
+            const userResult = await client.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active, created_at
+         FROM public.users
+         WHERE id = $1`, [session.user_id]);
+            const profile = userResult.rows[0];
+            if (!profile || !profile.is_active) {
+                throw new UnauthorizedException('User account is unavailable.');
+            }
+            return profile;
+        });
+        const payload = {
+            sub: user.id,
+            phone: user.phone,
+            role: user.role,
+        };
+        const providerOnboardingComplete = user.role !== AuthRole.Provider ||
+            (await this.isProviderOnboardingComplete(user.id));
+        return {
+            access_token: await this.jwtService.signAsync(payload),
+            refresh_token: nextRefreshToken,
+            user,
+            provider_onboarding_complete: providerOnboardingComplete,
+        };
+    }
+    async logout(refreshToken) {
+        if (refreshToken) {
+            const tokenHash = hashOpaqueToken(refreshToken);
+            await this.database.query(`UPDATE public.auth_sessions
+         SET revoked_at = NOW()
+         WHERE refresh_token_hash = $1 AND revoked_at IS NULL`, [tokenHash]);
+        }
+        return { success: true };
     }
     async googleSignIn(request) {
         const identity = await this.googleTokenVerifier.verify(request.id_token);
@@ -152,7 +366,7 @@ let AuthService = class AuthService {
         }
         return profile;
     }
-    async createAuthResponse(user) {
+    async createAuthResponse(user, userAgent) {
         const payload = {
             sub: user.id,
             phone: user.phone,
@@ -160,11 +374,42 @@ let AuthService = class AuthService {
         };
         const providerOnboardingComplete = user.role !== AuthRole.Provider ||
             (await this.isProviderOnboardingComplete(user.id));
+        const refreshToken = generateOpaqueToken(32);
+        const refreshHash = hashOpaqueToken(refreshToken);
+        await this.database.query(`INSERT INTO public.auth_sessions (
+         user_id, refresh_token_hash, user_agent, expires_at
+       )
+       VALUES ($1, $2, $3, NOW() + ($4 || ' days')::interval)`, [user.id, refreshHash, userAgent ?? null, String(REFRESH_TOKEN_TTL_DAYS)]);
         return {
             access_token: await this.jwtService.signAsync(payload),
+            refresh_token: refreshToken,
             user,
             provider_onboarding_complete: providerOnboardingComplete,
         };
+    }
+    assertNotRateLimited(key) {
+        const bucket = this.rateLimits.get(key);
+        if (!bucket)
+            return;
+        if (bucket.resetAt <= Date.now()) {
+            this.rateLimits.delete(key);
+            return;
+        }
+        if (bucket.attempts >= RATE_LIMIT_MAX_ATTEMPTS) {
+            throw new HttpException('Too many attempts. Please wait 15 minutes and try again.', HttpStatus.TOO_MANY_REQUESTS);
+        }
+    }
+    recordRateLimitAttempt(key) {
+        const now = Date.now();
+        const existing = this.rateLimits.get(key);
+        if (!existing || existing.resetAt <= now) {
+            this.rateLimits.set(key, {
+                attempts: 1,
+                resetAt: now + RATE_LIMIT_WINDOW_MS,
+            });
+            return;
+        }
+        existing.attempts += 1;
     }
     async isProviderOnboardingComplete(userId) {
         const result = await this.database.query(`SELECT onboarding_complete

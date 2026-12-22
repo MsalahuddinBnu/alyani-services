@@ -59,9 +59,9 @@ interface AvailableBookingRow extends QueryResultRow {
   address_text: string;
   description: string;
   offered_price_pkr: string;
-  lat: number;
-  lng: number;
-  distance_km: number;
+  lat: number | null;
+  lng: number | null;
+  distance_km: number | null;
   created_at: Date;
 }
 
@@ -119,6 +119,13 @@ export class BookingsService {
       throw new NotFoundException('Active service category was not found.');
     }
 
+    const rawAddress = request.address_text.trim();
+    const city = request.city?.trim();
+    const addressText =
+      city && !rawAddress.toLowerCase().includes(city.toLowerCase())
+        ? `${rawAddress}, ${city}`
+        : rawAddress;
+    const hasCoordinates = request.lat != null && request.lng != null;
     const status = category.pricing_mode === 'bidding' ? 'bidding' : 'searching';
     const result = await this.database.query<CreatedBookingRow>(
       `INSERT INTO public.bookings (
@@ -127,7 +134,12 @@ export class BookingsService {
        )
        VALUES (
          $1, $2, $3, $4,
-         ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography,
+         CASE
+           WHEN $5::double precision IS NOT NULL
+             AND $6::double precision IS NOT NULL
+           THEN ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography
+           ELSE NULL
+         END,
          $7, $8, $9, NULL
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
@@ -137,9 +149,9 @@ export class BookingsService {
         category.id,
         category.pricing_mode,
         status,
-        request.lat,
-        request.lng,
-        request.address_text.trim(),
+        hasCoordinates ? request.lat : null,
+        hasCoordinates ? request.lng : null,
+        addressText,
         request.description.trim(),
         request.offered_price_pkr,
       ],
@@ -168,12 +180,15 @@ export class BookingsService {
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
-         AND pp.current_location IS NOT NULL`,
+         AND (
+           pp.current_location IS NOT NULL
+           OR (pp.city IS NOT NULL AND TRIM(pp.city) <> '')
+         )`,
       [user.id],
     );
     if (!eligible.rows[0]) {
       throw new ForbiddenException(
-        'Provider must be online, verified, unlocked, and have a location.',
+        'Provider must be online, verified, unlocked, and have a location or city.',
       );
     }
 
@@ -183,8 +198,12 @@ export class BookingsService {
               b.address_text, b.description, b.offered_price_pkr,
               ST_Y(b.pickup_location::geometry) AS lat,
               ST_X(b.pickup_location::geometry) AS lng,
-              ST_Distance(pp.current_location, b.pickup_location) / 1000
-                AS distance_km,
+              CASE
+                WHEN pp.current_location IS NOT NULL
+                  AND b.pickup_location IS NOT NULL
+                THEN ST_Distance(pp.current_location, b.pickup_location) / 1000
+                ELSE NULL
+              END AS distance_km,
               b.created_at
        FROM public.bookings AS b
        JOIN public.provider_profiles AS pp ON pp.user_id = $1
@@ -198,19 +217,29 @@ export class BookingsService {
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
-         AND pp.current_location IS NOT NULL
-         AND b.pickup_location IS NOT NULL
-         AND ST_DWithin(pp.current_location, b.pickup_location, 10000)
-       ORDER BY distance_km ASC, b.created_at ASC`,
+         AND (
+           (
+             pp.current_location IS NOT NULL
+             AND b.pickup_location IS NOT NULL
+             AND ST_DWithin(pp.current_location, b.pickup_location, 10000)
+           )
+           OR (
+             pp.city IS NOT NULL
+             AND TRIM(pp.city) <> ''
+             AND b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+           )
+         )
+       ORDER BY distance_km ASC NULLS LAST, b.created_at DESC`,
       [user.id],
     );
 
     return result.rows.map((booking) => ({
       ...booking,
       offered_price_pkr: Number(booking.offered_price_pkr),
-      lat: Number(booking.lat),
-      lng: Number(booking.lng),
-      distance_km: Number(booking.distance_km),
+      lat: booking.lat === null ? null : Number(booking.lat),
+      lng: booking.lng === null ? null : Number(booking.lng),
+      distance_km:
+        booking.distance_km === null ? null : Number(booking.distance_km),
     }));
   }
 
@@ -604,8 +633,18 @@ export class BookingsService {
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
-         AND pp.current_location IS NOT NULL
-         AND ST_DWithin(pp.current_location, b.pickup_location, 10000)
+         AND (
+           (
+             pp.current_location IS NOT NULL
+             AND b.pickup_location IS NOT NULL
+             AND ST_DWithin(pp.current_location, b.pickup_location, 10000)
+           )
+           OR (
+             pp.city IS NOT NULL
+             AND TRIM(pp.city) <> ''
+             AND b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+           )
+         )
        FOR UPDATE OF pp`,
       [providerId, categoryId, bookingId],
     );

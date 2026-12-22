@@ -1,6 +1,7 @@
 export declare class UpdateProviderStatusDto {
     is_online?: boolean;
-    lat?: number;
-    lng?: number;
+    lat?: number | null;
+    lng?: number | null;
+    city?: string;
     category_ids?: number[];
 }

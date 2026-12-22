@@ -21,6 +21,7 @@ interface ProviderProfileRow extends QueryResultRow {
 
 interface ProviderStatusRow extends QueryResultRow {
   is_online: boolean;
+  city: string | null;
   lat: number | null;
   lng: number | null;
 }
@@ -48,7 +49,7 @@ interface NearbyProviderRow extends QueryResultRow {
   full_name: string;
   rating_avg: string;
   total_jobs: number;
-  distance_km: number;
+  distance_km: number | null;
 }
 
 function isUniqueViolation(error: unknown): error is { code: string } {
@@ -276,9 +277,11 @@ export class ProvidersService {
         }
       }
 
+      const trimmedCity = update.city?.trim();
       const statusResult = await client.query<ProviderStatusRow>(
         `UPDATE public.provider_profiles
          SET is_online = COALESCE($2, is_online),
+             city = COALESCE(NULLIF($5::varchar, ''), city),
              current_location = CASE
                WHEN $3::double precision IS NOT NULL
                  AND $4::double precision IS NOT NULL
@@ -288,9 +291,16 @@ export class ProvidersService {
              updated_at = NOW()
          WHERE user_id = $1
          RETURNING is_online,
+                   city,
                    ST_Y(current_location::geometry) AS lat,
                    ST_X(current_location::geometry) AS lng`,
-        [user.id, update.is_online ?? null, update.lat ?? null, update.lng ?? null],
+        [
+          user.id,
+          update.is_online ?? null,
+          update.lat ?? null,
+          update.lng ?? null,
+          trimmedCity ?? null,
+        ],
       );
       const status = statusResult.rows[0];
       if (!status) {
@@ -324,6 +334,7 @@ export class ProvidersService {
 
       return {
         is_online: status.is_online,
+        city: status.city,
         current_location:
           status.lat === null || status.lng === null
             ? null
@@ -334,16 +345,57 @@ export class ProvidersService {
   }
 
   async findNearby(query: NearbyProvidersDto) {
-    const radiusKm = query.radius_km ?? 10;
+    const hasCoords = query.lat != null && query.lng != null;
+    const city = query.city?.trim();
+    if (!hasCoords && !city) {
+      return [];
+    }
+
+    if (hasCoords) {
+      const radiusKm = query.radius_km ?? 10;
+      const result = await this.database.query<NearbyProviderRow>(
+        `SELECT pp.user_id,
+                u.full_name,
+                pp.rating_avg,
+                pp.total_jobs,
+                ST_Distance(
+                  pp.current_location,
+                  ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
+                ) / 1000 AS distance_km
+         FROM public.provider_profiles AS pp
+         JOIN public.users AS u ON u.id = pp.user_id
+         JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
+         JOIN public.service_categories AS sc ON sc.id = ps.category_id
+         WHERE pp.is_online = TRUE
+           AND pp.is_verified = TRUE
+           AND pp.is_locked = FALSE
+           AND u.is_active = TRUE
+           AND sc.is_active = TRUE
+           AND ps.category_id = $3
+           AND pp.current_location IS NOT NULL
+           AND ST_DWithin(
+             pp.current_location,
+             ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
+             $4 * 1000
+           )
+         ORDER BY distance_km ASC, pp.rating_avg DESC`,
+        [query.lat, query.lng, query.category_id, radiusKm],
+      );
+
+      return result.rows.map((provider) => ({
+        ...provider,
+        rating_avg: Number(provider.rating_avg),
+        distance_km:
+          provider.distance_km === null ? null : Number(provider.distance_km),
+      }));
+    }
+
     const result = await this.database.query<NearbyProviderRow>(
       `SELECT pp.user_id,
               u.full_name,
               pp.rating_avg,
               pp.total_jobs,
-              ST_Distance(
-                pp.current_location,
-                ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
-              ) / 1000 AS distance_km
+              NULL::double precision AS distance_km
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
@@ -353,21 +405,17 @@ export class ProvidersService {
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
          AND sc.is_active = TRUE
-         AND ps.category_id = $3
-         AND pp.current_location IS NOT NULL
-         AND ST_DWithin(
-           pp.current_location,
-           ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
-           $4 * 1000
-         )
-       ORDER BY distance_km ASC, pp.rating_avg DESC`,
-      [query.lat, query.lng, query.category_id, radiusKm],
+         AND ps.category_id = $1
+         AND pp.city IS NOT NULL
+         AND LOWER(TRIM(pp.city)) = LOWER(TRIM($2))
+       ORDER BY pp.rating_avg DESC`,
+      [query.category_id, city],
     );
 
     return result.rows.map((provider) => ({
       ...provider,
       rating_avg: Number(provider.rating_avg),
-      distance_km: Number(provider.distance_km),
+      distance_km: null,
     }));
   }
 

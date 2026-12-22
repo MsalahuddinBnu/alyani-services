@@ -1,7 +1,8 @@
 export declare class CreateBookingDto {
     category_id: number;
-    lat: number;
-    lng: number;
+    lat?: number | null;
+    lng?: number | null;
+    city?: string;
     address_text: string;
     description: string;
     offered_price_pkr: number;

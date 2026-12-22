@@ -7,12 +7,13 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { ArrayUnique, IsArray, IsBoolean, IsInt, IsNumber, Max, Min, ValidateIf, } from 'class-validator';
+import { ArrayUnique, IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateIf, } from 'class-validator';
 import { Type } from 'class-transformer';
 export class UpdateProviderStatusDto {
     is_online;
     lat;
     lng;
+    city;
     category_ids;
 }
 __decorate([
@@ -21,21 +22,27 @@ __decorate([
     __metadata("design:type", Boolean)
 ], UpdateProviderStatusDto.prototype, "is_online", void 0);
 __decorate([
-    ValidateIf((_object, value) => value !== undefined),
+    ValidateIf((_object, value) => value !== undefined && value !== null),
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false }),
     Min(-90),
     Max(90),
-    __metadata("design:type", Number)
+    __metadata("design:type", Object)
 ], UpdateProviderStatusDto.prototype, "lat", void 0);
 __decorate([
-    ValidateIf((_object, value) => value !== undefined),
+    ValidateIf((_object, value) => value !== undefined && value !== null),
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false }),
     Min(-180),
     Max(180),
-    __metadata("design:type", Number)
+    __metadata("design:type", Object)
 ], UpdateProviderStatusDto.prototype, "lng", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(100),
+    __metadata("design:type", String)
+], UpdateProviderStatusDto.prototype, "city", void 0);
 __decorate([
     ValidateIf((_object, value) => value !== undefined),
     IsArray(),

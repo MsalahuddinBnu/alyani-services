@@ -86,10 +86,22 @@ type AvailableJob = {
   address_text: string;
   description: string;
   offered_price_pkr: number;
-  lat: number;
-  lng: number;
-  distance_km: number;
+  lat: number | null;
+  lng: number | null;
+  distance_km: number | null;
 };
+
+type LocationStatus = "idle" | "requesting" | "granted" | "blocked";
+
+const PAKISTAN_CITIES = [
+  "Lahore",
+  "Karachi",
+  "Islamabad",
+  "Rawalpindi",
+  "Faisalabad",
+  "Multan",
+  "Peshawar",
+];
 
 type ProviderStatus = {
   is_online: boolean;
@@ -197,6 +209,15 @@ const text = {
     refresh: "Refresh",
     logout: "Sign out",
     install: "Install app",
+    enableLocation: "Enable Location",
+    locationPrompt:
+      "Location is blocked or unavailable. Matching open jobs by city so nothing stays hidden.",
+    cityFallbackLabel: "City fallback",
+    incomingRequests: "Incoming customer requests",
+    acceptAndOpenMap: "Accept & Open Map",
+    acceptedBadge: "Accepted",
+    liveMapLink: "Open Live Map",
+    directCall: "Call Provider",
   },
   ur: {
     customer: "گاہک",
@@ -238,6 +259,15 @@ const text = {
     refresh: "تازہ کریں",
     logout: "لاگ آؤٹ",
     install: "ایپ انسٹال کریں",
+    enableLocation: "لوکیشن فعال کریں",
+    locationPrompt:
+      "جی پی ایس لوکیشن بند یا دستیاب نہیں ہے۔ شہر کے مطابق دستیاب کام دکھائے جا رہے ہیں۔",
+    cityFallbackLabel: "متبادل شہر",
+    incomingRequests: "گاہک کی نئی درخواستیں",
+    acceptAndOpenMap: "قبول کریں اور نقشہ کھولیں",
+    acceptedBadge: "قبول شدہ",
+    liveMapLink: "لائیو نقشہ کھولیں",
+    directCall: "پرووائیڈر کو کال کریں",
   },
 } satisfies Record<Language, Record<string, string>>;
 
@@ -584,6 +614,12 @@ export default function Home() {
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const [deviceLocation, setDeviceLocation] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [locationStatus, setLocationStatus] = useState<LocationStatus>("idle");
+  const [fallbackCity, setFallbackCity] = useState("Lahore");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const t = text[language];
@@ -643,6 +679,55 @@ export default function Home() {
     };
   }, []);
 
+  async function requestLocation(options?: { syncProvider?: boolean }) {
+    setLocationStatus("requesting");
+    try {
+      const coords = await getDeviceLocation();
+      setDeviceLocation(coords);
+      setLocationStatus("granted");
+      if (
+        options?.syncProvider &&
+        token &&
+        role === "provider" &&
+        providerStatus?.is_online
+      ) {
+        try {
+          const updated = await apiRequest<ProviderStatus>(
+            "/providers/status",
+            token,
+            {
+              method: "PATCH",
+              body: JSON.stringify({
+                lat: coords.lat,
+                lng: coords.lng,
+                city: fallbackCity,
+              }),
+            },
+          );
+          setProviderStatus((current) =>
+            current ? { ...current, ...updated } : updated,
+          );
+          void loadAvailableJobs();
+        } catch (syncError) {
+          console.error("Could not sync provider GPS location.", syncError);
+        }
+      }
+      return coords;
+    } catch {
+      setLocationStatus("blocked");
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    if (!token || !user || (user.role === "provider" && providerOnboardingRequired)) {
+      return;
+    }
+    void requestLocation({ syncProvider: user.role === "provider" });
+    // Trigger automatic geolocation whenever dashboard opens for customer or provider.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, user?.id, user?.role, providerOnboardingRequired]);
+
   useEffect(() => {
     if (
       role !== "customer" ||
@@ -654,6 +739,9 @@ export default function Home() {
     ) {
       return;
     }
+    if (!deviceLocation && locationStatus !== "blocked") {
+      return;
+    }
     let cancelled = false;
     const services = categories.filter(
       (category) =>
@@ -661,11 +749,13 @@ export default function Home() {
     );
     const loadCounts = async () => {
       try {
-        const location = await getDeviceLocation();
+        const locationQuery = deviceLocation
+          ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10`
+          : `city=${encodeURIComponent(fallbackCity)}`;
         const results = await Promise.all(
           services.map(async (category) => {
             const providers = await apiRequest<NearbyProvider[]>(
-              `/providers/nearby?lat=${location.lat}&lng=${location.lng}&category_id=${category.id}&radius_km=10`,
+              `/providers/nearby?${locationQuery}&category_id=${category.id}`,
             );
             return [category.id, providers.length] as const;
           }),
@@ -673,11 +763,7 @@ export default function Home() {
         if (!cancelled) setNearbyCounts(Object.fromEntries(results));
       } catch (requestError) {
         if (!cancelled) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Could not load nearby provider counts.",
-          );
+          console.error("Could not load nearby provider counts.", requestError);
         }
       }
     };
@@ -685,7 +771,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [role, token, categories]);
+  }, [role, token, categories, deviceLocation, locationStatus, fallbackCity]);
 
   useEffect(() => {
     if (
@@ -714,6 +800,20 @@ export default function Home() {
           setKycStatus(kycResult);
           setProviderStatus(statusResult);
           setSelectedCategoryIds(statusResult.category_ids);
+          if (statusResult.city) {
+            setFallbackCity(statusResult.city);
+          }
+          if (statusResult.is_online) {
+            try {
+              const jobs = await apiRequest<AvailableJob[]>(
+                "/bookings/available",
+                token,
+              );
+              if (!cancelled) setAvailableJobs(jobs);
+            } catch (jobsError) {
+              console.error("Could not load available jobs.", jobsError);
+            }
+          }
         } else {
           const mine = await apiRequest<Booking[]>("/bookings/mine", token);
           if (cancelled) return;
@@ -757,6 +857,15 @@ export default function Home() {
           if (cancelled) return;
           setWallet(nextWallet);
           setProviderStatus(nextStatus);
+          if (nextStatus.is_online) {
+            const nextJobs = await apiRequest<AvailableJob[]>(
+              "/bookings/available",
+              token,
+            );
+            if (!cancelled) setAvailableJobs(nextJobs);
+          } else {
+            setAvailableJobs([]);
+          }
         }
       } catch (requestError) {
         if (!cancelled) {
@@ -964,7 +1073,7 @@ export default function Home() {
     setBusy(true);
     setError("");
     try {
-      const location = await getDeviceLocation();
+      const location = deviceLocation ?? (await requestLocation());
       const booking = await apiRequest<{ id: string }>(
         "/bookings",
         token,
@@ -972,8 +1081,8 @@ export default function Home() {
           method: "POST",
           body: JSON.stringify({
             category_id: categoryId,
-            lat: location.lat,
-            lng: location.lng,
+            ...(location ? { lat: location.lat, lng: location.lng } : {}),
+            city: fallbackCity,
             address_text: address.trim(),
             description: description.trim(),
             offered_price_pkr: Number(offeredPrice),
@@ -983,7 +1092,11 @@ export default function Home() {
       setSelectedBookingId(booking.id);
       setTab("active");
       setDescription("");
-      setNotice("Booking request sent.");
+      setNotice(
+        location
+          ? "Booking request sent."
+          : `Booking request sent using ${fallbackCity} city matching.`,
+      );
       setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
     } catch (requestError) {
       setError(
@@ -1003,7 +1116,7 @@ export default function Home() {
     setBusy(true);
     setError("");
     try {
-      const location = isOnline ? await getDeviceLocation() : null;
+      const location = isOnline ? await requestLocation() : null;
       const result = await apiRequest<ProviderStatus>(
         "/providers/status",
         token,
@@ -1012,6 +1125,7 @@ export default function Home() {
           body: JSON.stringify({
             is_online: isOnline,
             ...(location ? { lat: location.lat, lng: location.lng } : {}),
+            city: fallbackCity,
             category_ids: selectedCategoryIds,
           }),
         },
@@ -1019,7 +1133,17 @@ export default function Home() {
       setProviderStatus((current) =>
         current ? { ...current, ...result } : result,
       );
-      setNotice(isOnline ? "You are online for nearby bookings." : "You are offline.");
+      if (isOnline) {
+        setNotice(
+          location
+            ? "You are online for nearby bookings."
+            : `You are online with ${fallbackCity} city fallback.`,
+        );
+        void loadAvailableJobs();
+      } else {
+        setAvailableJobs([]);
+        setNotice("You are offline.");
+      }
     } catch (requestError) {
       setError(
         requestError instanceof Error ? requestError.message : "Could not update status.",
@@ -1045,9 +1169,11 @@ export default function Home() {
     }
 
     if (mapWindow) {
-      mapWindow.location.replace(
-        `https://www.google.com/maps/dir/?api=1&destination=${booking.lat},${booking.lng}`,
-      );
+      const mapUrl =
+        booking.lat !== null && booking.lng !== null
+          ? `https://www.google.com/maps/dir/?api=1&destination=${booking.lat},${booking.lng}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(booking.address_text)}`;
+      mapWindow.location.replace(mapUrl);
     }
     setSelectedBookingId(booking.id);
     setTab("active");
@@ -1452,6 +1578,57 @@ export default function Home() {
         {error && <Notice kind="error">{error}</Notice>}
         {notice && <Notice kind="success">{notice}</Notice>}
 
+        {locationStatus === "blocked" && (
+          <div className="mb-4 rounded-2xl border border-amber-300/25 bg-amber-300/[0.07] p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-amber-100">
+                  {t.locationPrompt}
+                </p>
+                <p className="text-xs text-amber-200/80">
+                  {language === "en"
+                    ? text.ur.locationPrompt
+                    : text.en.locationPrompt}
+                </p>
+              </div>
+              <button
+                className="shrink-0 rounded-xl bg-[#00F5D4] px-4 py-2.5 text-xs font-bold text-[#04101C]"
+                onClick={() =>
+                  void requestLocation({ syncProvider: role === "provider" })
+                }
+                type="button"
+              >
+                {t.enableLocation}
+              </button>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-amber-300/15 pt-3">
+              <span className="text-xs font-semibold text-amber-100/90">
+                {t.cityFallbackLabel}:
+              </span>
+              <select
+                className="rounded-lg border border-amber-300/25 bg-[#060D1A] px-2.5 py-1.5 text-xs font-semibold text-white outline-none"
+                onChange={(event) => {
+                  const nextCity = event.target.value;
+                  setFallbackCity(nextCity);
+                  if (role === "provider" && token && providerStatus?.is_online) {
+                    void apiRequest<ProviderStatus>("/providers/status", token, {
+                      method: "PATCH",
+                      body: JSON.stringify({ city: nextCity }),
+                    }).then(() => void loadAvailableJobs());
+                  }
+                }}
+                value={fallbackCity}
+              >
+                {PAKISTAN_CITIES.map((cityName) => (
+                  <option key={cityName} value={cityName}>
+                    {cityName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
         {role === "customer" && tab === "home" && (
           <section className="space-y-5">
             <div className="overflow-hidden rounded-[1.7rem] border border-[#00F5D4]/15 bg-gradient-to-br from-[#0C2A34] via-[#0A1928] to-[#0A1424] p-5">
@@ -1731,6 +1908,52 @@ export default function Home() {
             </div>
 
             <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <SectionHeading
+                    eyebrow={t.jobs}
+                    title={t.incomingRequests}
+                  />
+                  <span className="rounded-full bg-[#00F5D4] px-2.5 py-0.5 text-xs font-extrabold text-[#04101C]">
+                    {availableJobs.length}
+                  </span>
+                </div>
+                <button
+                  className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300"
+                  disabled={loadingJobs || !providerStatus?.is_online}
+                  onClick={() => void loadAvailableJobs()}
+                  type="button"
+                >
+                  {loadingJobs ? "..." : t.refresh}
+                </button>
+              </div>
+              {!providerStatus?.is_online ? (
+                <p className="mt-3 text-xs text-slate-400">
+                  Go online above to receive incoming customer requests in your area or city ({fallbackCity}).
+                </p>
+              ) : availableJobs.length === 0 ? (
+                <p className="mt-3 text-sm text-slate-400">
+                  No open customer requests right now. Matching jobs in {fallbackCity} or within 10 km will appear here automatically.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {availableJobs.map((job) => (
+                    <ProviderJobCard
+                      busy={busy}
+                      fallbackCity={fallbackCity}
+                      isVerified={Boolean(providerStatus?.is_verified)}
+                      job={job}
+                      key={job.id}
+                      language={language}
+                      onAccept={() => void acceptVisit(job)}
+                      t={t}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
               <SectionHeading eyebrow={t.wallet} title="Commission balance" />
               <div className="mt-4 flex items-end justify-between gap-3">
                 <div>
@@ -1825,61 +2048,21 @@ export default function Home() {
               <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-7 text-center">
                 <p className="font-semibold">No matching open jobs</p>
                 <p className="mt-2 text-sm text-slate-500">
-                  New jobs within 10 km will appear here.
+                  New jobs within 10 km or in {fallbackCity} will appear here.
                 </p>
               </div>
             ) : (
               availableJobs.map((job) => (
-                <article
-                  className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-4"
+                <ProviderJobCard
+                  busy={busy}
+                  fallbackCity={fallbackCity}
+                  isVerified={Boolean(providerStatus?.is_verified)}
+                  job={job}
                   key={job.id}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="font-bold">{job.category_name}</h2>
-                      <p className="mt-1 text-xs text-slate-500">{job.address_text}</p>
-                    </div>
-                    <span className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] capitalize text-slate-300">
-                      {statusLabel(job.status)}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-xs font-semibold text-[#00F5D4]">
-                    Customer is {job.distance_km.toFixed(1)} km away
-                  </p>
-                  <a
-                    className="mt-2 inline-flex text-xs text-slate-400 underline underline-offset-4 hover:text-white"
-                    href={`https://www.google.com/maps/search/?api=1&query=${job.lat},${job.lng}`}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    Preview customer location
-                  </a>
-                  <p className="mt-3 text-sm leading-5 text-slate-300">{job.description}</p>
-                  <p className="mt-3 text-xs text-slate-500">
-                    {job.pricing_mode === "bidding"
-                      ? language === "ur"
-                        ? "متوقع بجٹ"
-                        : "Expected budget"
-                      : language === "ur"
-                        ? "کسٹمر کی پیشکش"
-                        : "Customer offer"}
-                    : {formatPkr(job.offered_price_pkr)}
-                  </p>
-                  {job.pricing_mode === "fixed_visit" ? (
-                    <button
-                      className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
-                      disabled={busy || !providerStatus?.is_verified}
-                      onClick={() => void acceptVisit(job)}
-                      type="button"
-                    >
-                      Accept visit
-                    </button>
-                  ) : (
-                    <p className="mt-4 rounded-lg border border-amber-200/15 bg-amber-200/[0.05] p-3 text-xs text-amber-100">
-                      Bidding jobs are not enabled in this mobile pilot flow.
-                    </p>
-                  )}
-                </article>
+                  language={language}
+                  onAccept={() => void acceptVisit(job)}
+                  t={t}
+                />
               ))
             )}
           </section>
@@ -1939,14 +2122,23 @@ export default function Home() {
           {navItems.map((item) => (
             <button
               aria-current={tab === item.id ? "page" : undefined}
-              className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-semibold transition ${
+              className={`relative flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-semibold transition ${
                 tab === item.id ? "text-[#00F5D4]" : "text-slate-500"
               }`}
               key={item.id}
               onClick={() => navigate(item.id)}
               type="button"
             >
-              <Icon name={item.icon} />
+              <span className="relative inline-flex items-center justify-center">
+                <Icon name={item.icon} />
+                {role === "provider" &&
+                  item.id === "jobs" &&
+                  availableJobs.length > 0 && (
+                    <span className="absolute -right-4 -top-1.5 min-w-[1.15rem] rounded-full bg-[#00F5D4] px-1 py-0.5 text-center text-[10px] font-extrabold leading-none text-[#04101C]">
+                      {availableJobs.length}
+                    </span>
+                  )}
+              </span>
               {item.label}
             </button>
           ))}
@@ -2036,8 +2228,10 @@ function ActiveBookingView({
                 <p className="text-xs text-slate-500">{activeBooking.category_name}</p>
                 <h2 className="mt-1 text-lg font-bold">{activeBooking.address_text}</h2>
               </div>
-              <span className="rounded-full bg-[#00F5D4]/10 px-3 py-1 text-xs font-semibold capitalize text-[#00F5D4]">
-                {statusLabel(activeBooking.status)}
+              <span className="rounded-full bg-[#00F5D4]/15 px-3 py-1 text-xs font-bold capitalize text-[#00F5D4]">
+                {activeBooking.status === "accepted"
+                  ? t.acceptedBadge
+                  : statusLabel(activeBooking.status)}
               </span>
             </div>
             <p className="mt-4 text-sm leading-6 text-slate-300">
@@ -2086,44 +2280,53 @@ function ActiveBookingView({
             typeof activeBooking.provider_lat === "number" &&
             typeof activeBooking.provider_lng === "number" && (
               <a
-                className="block rounded-xl border border-[#00F5D4]/25 px-4 py-3 text-center text-sm font-semibold text-[#00F5D4]"
+                className="block rounded-xl border border-[#00F5D4]/35 bg-[#00F5D4]/[0.08] px-4 py-3 text-center text-sm font-bold text-[#00F5D4]"
                 href={`https://www.google.com/maps/search/?api=1&query=${activeBooking.provider_lat},${activeBooking.provider_lng}`}
                 rel="noreferrer"
                 target="_blank"
               >
-                View Provider Location on Map
+                {t.liveMapLink}
               </a>
             )}
 
           {role === "customer" && activeBooking.provider_id && (
-            <article className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-4">
-              <div className="flex items-center justify-between gap-3">
+            <article className="rounded-2xl border border-[#00F5D4]/25 bg-[#0A1424] p-4">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="text-xs text-slate-500">Your provider</p>
-                  <h3 className="mt-1 font-bold">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs text-slate-500">Your provider</p>
+                    <span className="rounded-full bg-[#00F5D4]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#00F5D4]">
+                      {activeBooking.status === "accepted"
+                        ? t.acceptedBadge
+                        : statusLabel(activeBooking.status)}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 text-base font-bold text-white">
                     {activeBooking.provider_name || "Alyani Provider"}
                   </h3>
+                  {phone && (
+                    <p className="mt-1 text-sm font-semibold text-[#00F5D4]" dir="ltr">
+                      {phone}
+                    </p>
+                  )}
                   <p className="mt-2 inline-flex items-center gap-2 rounded-full border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-2.5 py-1 text-[11px] font-semibold text-[#00F5D4]">
                     {activeBooking.provider_is_verified
                       ? "CNIC Verified"
                       : "Verification pending"}
                   </p>
-                  <p className="mt-2 text-[11px] text-slate-500">
-                    Police verification is not recorded.
-                  </p>
                 </div>
                 <div className="flex flex-col gap-2">
                   {phone && (
                     <a
-                      className="rounded-lg bg-[#00F5D4] px-3 py-2 text-center text-xs font-bold text-[#04101C]"
+                      className="rounded-lg bg-[#00F5D4] px-3.5 py-2.5 text-center text-xs font-bold text-[#04101C]"
                       href={`tel:${phone}`}
                     >
-                      Direct call
+                      {t.directCall}
                     </a>
                   )}
                   {waPhone && (
                     <a
-                      className="rounded-lg border border-[#00F5D4]/25 px-3 py-2 text-center text-xs font-semibold text-[#00F5D4]"
+                      className="rounded-lg border border-[#00F5D4]/25 px-3.5 py-2 text-center text-xs font-semibold text-[#00F5D4]"
                       href={`https://wa.me/${waPhone}`}
                       rel="noreferrer"
                       target="_blank"
@@ -2415,6 +2618,73 @@ function ActionButton({
     >
       {children}
     </button>
+  );
+}
+
+function ProviderJobCard({
+  busy,
+  fallbackCity,
+  isVerified,
+  job,
+  language,
+  onAccept,
+  t,
+}: {
+  busy: boolean;
+  fallbackCity: string;
+  isVerified: boolean;
+  job: AvailableJob;
+  language: Language;
+  onAccept: () => void;
+  t: Record<string, string>;
+}) {
+  const mapPreviewUrl =
+    job.lat !== null && job.lng !== null
+      ? `https://www.google.com/maps/search/?api=1&query=${job.lat},${job.lng}`
+      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(job.address_text)}`;
+
+  return (
+    <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#060D1A]/75 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-bold text-white">{job.category_name}</h3>
+          <p className="mt-1 text-xs text-slate-400">{job.address_text}</p>
+        </div>
+        <span className="rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
+          {formatPkr(job.offered_price_pkr)}
+        </span>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+        <span className="font-semibold text-[#00F5D4]">
+          {job.distance_km !== null
+            ? `${job.distance_km.toFixed(1)} km away`
+            : `City match: ${fallbackCity}`}
+        </span>
+        <a
+          className="text-slate-400 underline underline-offset-4 hover:text-white"
+          href={mapPreviewUrl}
+          rel="noreferrer"
+          target="_blank"
+        >
+          Preview map
+        </a>
+      </div>
+      <p className="mt-3 text-sm leading-5 text-slate-300">{job.description}</p>
+      {job.pricing_mode === "fixed_visit" ? (
+        <button
+          className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
+          disabled={busy || !isVerified}
+          onClick={onAccept}
+          type="button"
+        >
+          {t.acceptAndOpenMap}
+        </button>
+      ) : (
+        <p className="mt-4 rounded-lg border border-amber-200/15 bg-amber-200/[0.05] p-3 text-xs text-amber-100">
+          Bidding jobs are not enabled in this mobile pilot flow.
+        </p>
+      )}
+    </article>
   );
 }
 

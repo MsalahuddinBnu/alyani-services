@@ -13,6 +13,7 @@ export declare class ProvidersController {
     }>;
     updateStatus(user: AuthenticatedUser, update: UpdateProviderStatusDto): Promise<{
         is_online: boolean;
+        city: string | null;
         current_location: {
             lat: number;
             lng: number;
@@ -33,7 +34,7 @@ export declare class ProvidersController {
     }>;
     findNearby(query: NearbyProvidersDto): Promise<{
         rating_avg: number;
-        distance_km: number;
+        distance_km: number | null;
         user_id: string;
         full_name: string;
         total_jobs: number;

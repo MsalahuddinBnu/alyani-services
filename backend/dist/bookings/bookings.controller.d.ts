@@ -18,9 +18,9 @@ export declare class BookingsController {
     }>;
     findAvailable(user: AuthenticatedUser): Promise<{
         offered_price_pkr: number;
-        lat: number;
-        lng: number;
-        distance_km: number;
+        lat: number | null;
+        lng: number | null;
+        distance_km: number | null;
         id: string;
         category_id: number;
         category_slug: string;

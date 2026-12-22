@@ -8,14 +8,16 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Type } from 'class-transformer';
-import { IsInt, IsNumber, Max, Min, ValidateIf, } from 'class-validator';
+import { IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateIf, } from 'class-validator';
 export class NearbyProvidersDto {
     lat;
     lng;
+    city;
     category_id;
     radius_km;
 }
 __decorate([
+    ValidateIf((_object, value) => value !== undefined && value !== null),
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false }),
     Min(-90),
@@ -23,12 +25,19 @@ __decorate([
     __metadata("design:type", Number)
 ], NearbyProvidersDto.prototype, "lat", void 0);
 __decorate([
+    ValidateIf((_object, value) => value !== undefined && value !== null),
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false }),
     Min(-180),
     Max(180),
     __metadata("design:type", Number)
 ], NearbyProvidersDto.prototype, "lng", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(100),
+    __metadata("design:type", String)
+], NearbyProvidersDto.prototype, "city", void 0);
 __decorate([
     Type(() => Number),
     IsInt(),

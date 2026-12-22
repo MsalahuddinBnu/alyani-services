@@ -96,4 +96,106 @@ describe('BookingsService acceptance commission', () => {
 
     expect(client.query).toHaveBeenCalledTimes(5);
   });
+
+  it('creates a booking with city fallback when GPS coordinates are unavailable', async () => {
+    const customer = { id: 'customer-id', phone: null, role: AuthRole.Customer };
+    const database = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 7,
+              pricing_mode: 'fixed_visit',
+              base_visit_fee_pkr: '500.00',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'booking-city-id',
+              pricing_mode: 'fixed_visit',
+              status: 'searching',
+              offered_price_pkr: '500.00',
+              agreed_price_pkr: null,
+              created_at: new Date(),
+            },
+          ],
+        }),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const created = await service.create(customer, {
+      category_id: 7,
+      address_text: 'Johar Town Block H',
+      city: 'Lahore',
+      description: 'AC not cooling',
+      offered_price_pkr: 500,
+    });
+
+    expect(created.id).toBe('booking-city-id');
+    expect(database.query).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('INSERT INTO public.bookings'),
+      [
+        customer.id,
+        7,
+        'fixed_visit',
+        'searching',
+        null,
+        null,
+        'Johar Town Block H, Lahore',
+        'AC not cooling',
+        500,
+      ],
+    );
+  });
+
+  it('returns city-matched available jobs with null distance when GPS is missing', async () => {
+    const database = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'job-1',
+              category_id: 7,
+              category_slug: 'ac-repair',
+              category_name: 'AC Repair',
+              pricing_mode: 'fixed_visit',
+              status: 'searching',
+              address_text: 'Model Town, Lahore',
+              description: 'Gas refill needed',
+              offered_price_pkr: '1000.00',
+              lat: null,
+              lng: null,
+              distance_km: null,
+              created_at: new Date(),
+            },
+          ],
+        }),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const jobs = await service.findAvailable(provider);
+    expect(jobs).toEqual([
+      expect.objectContaining({
+        id: 'job-1',
+        offered_price_pkr: 1000,
+        lat: null,
+        lng: null,
+        distance_km: null,
+      }),
+    ]);
+  });
 });

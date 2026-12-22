@@ -2,11 +2,13 @@ import { Type } from 'class-transformer';
 import {
   IsInt,
   IsNumber,
+  IsOptional,
   IsString,
   Max,
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateBookingDto {
@@ -15,17 +17,24 @@ export class CreateBookingDto {
   @Min(1)
   category_id!: number;
 
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false })
   @Min(-90)
   @Max(90)
-  lat!: number;
+  lat?: number | null;
 
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false })
   @Min(-180)
   @Max(180)
-  lng!: number;
+  lng?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  city?: string;
 
   @IsString()
   @MinLength(3)

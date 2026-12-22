@@ -4,7 +4,10 @@ import {
   IsBoolean,
   IsInt,
   IsNumber,
+  IsOptional,
+  IsString,
   Max,
+  MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
@@ -15,19 +18,24 @@ export class UpdateProviderStatusDto {
   @IsBoolean()
   is_online?: boolean;
 
-  @ValidateIf((_object, value) => value !== undefined)
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false })
   @Min(-90)
   @Max(90)
-  lat?: number;
+  lat?: number | null;
 
-  @ValidateIf((_object, value) => value !== undefined)
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false })
   @Min(-180)
   @Max(180)
-  lng?: number;
+  lng?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  city?: string;
 
   @ValidateIf((_object, value) => value !== undefined)
   @IsArray()

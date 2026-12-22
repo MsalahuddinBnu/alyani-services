@@ -56,7 +56,7 @@ let NotificationsService = class NotificationsService {
         const result = await this.database.query(`SELECT id, user_id, title_en, title_ur, body_en, body_ur,
               event_key, booking_id, is_read, created_at
        FROM public.notifications
-       WHERE user_id = $1
+       WHERE user_id = $1::uuid
        ORDER BY created_at DESC, id DESC
        LIMIT 100`, [userId]);
         return result.rows;
@@ -64,7 +64,7 @@ let NotificationsService = class NotificationsService {
     async markRead(userId, notificationId) {
         const result = await this.database.query(`UPDATE public.notifications
        SET is_read = TRUE
-       WHERE id = $1 AND user_id = $2
+       WHERE id = $1::uuid AND user_id = $2::uuid
        RETURNING id, user_id, title_en, title_ur, body_en, body_ur,
                  event_key, booking_id, is_read, created_at`, [notificationId, userId]);
         const notification = result.rows[0];
@@ -76,14 +76,14 @@ let NotificationsService = class NotificationsService {
     async markAllRead(userId) {
         const result = await this.database.query(`UPDATE public.notifications
        SET is_read = TRUE
-       WHERE user_id = $1 AND is_read = FALSE`, [userId]);
+       WHERE user_id = $1::uuid AND is_read = FALSE`, [userId]);
         return { updated: result.rowCount ?? 0 };
     }
     async savePushSubscription(userId, subscription, userAgent) {
         await this.database.query(`INSERT INTO public.push_subscriptions (
          user_id, endpoint, p256dh, auth, user_agent
        )
-       VALUES ($1, $2, $3, $4, $5)
+       VALUES ($1::uuid, $2::text, $3::text, $4::text, $5::text)
        ON CONFLICT (endpoint) DO UPDATE
          SET user_id = EXCLUDED.user_id,
              p256dh = EXCLUDED.p256dh,
@@ -101,11 +101,11 @@ let NotificationsService = class NotificationsService {
     async removePushSubscription(userId, endpoint) {
         if (endpoint) {
             await this.database.query(`DELETE FROM public.push_subscriptions
-         WHERE user_id = $1 AND endpoint = $2`, [userId, endpoint.trim()]);
+         WHERE user_id = $1::uuid AND endpoint = $2::text`, [userId, endpoint.trim()]);
         }
         else {
             await this.database.query(`DELETE FROM public.push_subscriptions
-         WHERE user_id = $1`, [userId]);
+         WHERE user_id = $1::uuid`, [userId]);
         }
         return { success: true };
     }
@@ -113,7 +113,9 @@ let NotificationsService = class NotificationsService {
         const inserted = await client.query(`INSERT INTO public.notifications (
          user_id, title_en, title_ur, body_en, body_ur, event_key, booking_id
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES (
+         $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text, $7::uuid
+       )
        ON CONFLICT (user_id, event_key) WHERE event_key IS NOT NULL
        DO NOTHING
        RETURNING id`, [
@@ -144,7 +146,7 @@ let NotificationsService = class NotificationsService {
         try {
             const subs = await this.database.query(`SELECT id, endpoint, p256dh, auth
          FROM public.push_subscriptions
-         WHERE user_id = $1`, [userId]);
+         WHERE user_id = $1::uuid`, [userId]);
             if (!subs.rows.length)
                 return;
             const payload = JSON.stringify({
@@ -166,7 +168,7 @@ let NotificationsService = class NotificationsService {
                         ? Number(error.statusCode)
                         : 0;
                     if (statusCode === 404 || statusCode === 410) {
-                        await this.database.query(`DELETE FROM public.push_subscriptions WHERE id = $1`, [sub.id]);
+                        await this.database.query(`DELETE FROM public.push_subscriptions WHERE id = $1::uuid`, [sub.id]);
                     }
                 }
             }));

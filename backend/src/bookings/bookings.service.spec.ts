@@ -563,4 +563,77 @@ describe('BookingsService acceptance commission', () => {
       }),
     );
   });
+
+  it('uses consistent explicit PostgreSQL parameter casts on booking creation and broadcast', async () => {
+    const customer = { id: 'customer-id', phone: null, role: AuthRole.Customer };
+    const database = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 7,
+              slug: 'electrician',
+              name_en: 'Electrician',
+              name_ur: 'الیکٹریشن',
+              pricing_mode: 'fixed_visit',
+              base_visit_fee_pkr: '500.00',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'booking-typed-id',
+              pricing_mode: 'fixed_visit',
+              status: 'searching',
+              offered_price_pkr: '500.00',
+              agreed_price_pkr: null,
+              city: 'Lahore',
+              delivery_mode: 'broadcast',
+              target_provider_id: null,
+              booking_details: { work_details: 'Switch replacement', urgency: 'normal' },
+              created_at: new Date(),
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const notifications = {
+      notifyUser: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    await service.create(customer, {
+      category_id: 7,
+      lat: 31.5204,
+      lng: 74.3587,
+      city: 'Lahore',
+      address_text: 'Gulberg III',
+      booking_details: { work_details: 'Switch replacement', urgency: 'normal' },
+      offered_price_pkr: 500,
+    });
+
+    const insertSql = database.query.mock.calls[1]?.[0] as string;
+    expect(insertSql).toContain('$1::uuid');
+    expect(insertSql).toContain('ST_MakePoint($6::double precision, $5::double precision)');
+    expect(insertSql).toContain('$12::text');
+    expect(insertSql).toContain("CASE WHEN $12::text = 'broadcast'");
+    expect(insertSql).toContain('$13::jsonb');
+
+    const broadcastEligibleSql = database.query.mock.calls[2]?.[0] as string;
+    expect(broadcastEligibleSql).toContain(
+      'ST_MakePoint($3::double precision, $2::double precision)',
+    );
+    expect(broadcastEligibleSql).toContain(
+      '($5::text IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text)))',
+    );
+    expect(broadcastEligibleSql).not.toContain('$5::varchar');
+  });
 });

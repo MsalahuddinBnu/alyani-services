@@ -27,7 +27,7 @@ let BookingsService = class BookingsService {
         this.assertRole(user, AuthRole.Customer);
         const categoryResult = await this.database.query(`SELECT id, slug, name_en, name_ur, pricing_mode, base_visit_fee_pkr
        FROM public.service_categories
-       WHERE id = $1 AND is_active = TRUE`, [request.category_id]);
+       WHERE id = $1::int AND is_active = TRUE`, [request.category_id]);
         const category = categoryResult.rows[0];
         if (!category) {
             throw new NotFoundException('Active service category was not found.');
@@ -63,16 +63,19 @@ let BookingsService = class BookingsService {
          city, target_provider_id, delivery_mode, broadcasted_at, booking_details
        )
        VALUES (
-         $1, $2, $3, $4,
+         $1::uuid, $2::int, $3::text, $4::text,
          CASE
            WHEN $5::double precision IS NOT NULL
              AND $6::double precision IS NOT NULL
-           THEN ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography
+           THEN ST_SetSRID(
+             ST_MakePoint($6::double precision, $5::double precision),
+             4326
+           )::geography
            ELSE NULL
          END,
-         $7, $8, $9, NULL,
-         $10, $11, $12,
-         CASE WHEN $12 = 'broadcast' THEN NOW() ELSE NULL END,
+         $7::text, $8::text, $9::numeric, NULL,
+         $10::text, $11::uuid, $12::text,
+         CASE WHEN $12::text = 'broadcast' THEN NOW() ELSE NULL END,
          $13::jsonb
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
@@ -104,7 +107,7 @@ let BookingsService = class BookingsService {
                 await this.database.query(`INSERT INTO public.booking_provider_requests (
              booking_id, provider_id, request_type, status
            )
-           VALUES ($1, $2, 'direct', 'pending')
+           VALUES ($1::uuid, $2::uuid, 'direct', 'pending')
            ON CONFLICT (booking_id, provider_id) DO NOTHING`, [booking.id, targetProviderId]);
                 await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, targetProviderId, {
                     title_en: 'Direct Service Request',
@@ -124,7 +127,7 @@ let BookingsService = class BookingsService {
            FROM public.provider_profiles AS pp
            JOIN public.users AS u ON u.id = pp.user_id
            JOIN public.provider_services AS ps
-             ON ps.provider_id = pp.user_id AND ps.category_id = $1
+             ON ps.provider_id = pp.user_id AND ps.category_id = $1::int
            WHERE pp.is_online = TRUE
              AND pp.is_verified = TRUE
              AND pp.is_locked = FALSE
@@ -136,7 +139,10 @@ let BookingsService = class BookingsService {
                  AND pp.current_location IS NOT NULL
                  AND ST_DWithin(
                    pp.current_location,
-                   ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography,
+                   ST_SetSRID(
+                     ST_MakePoint($3::double precision, $2::double precision),
+                     4326
+                   )::geography,
                    10000
                  )
                )
@@ -144,7 +150,7 @@ let BookingsService = class BookingsService {
                  pp.city IS NOT NULL
                  AND TRIM(pp.city) <> ''
                  AND (
-                   ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+                   ($5::text IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text)))
                    OR $4::text ILIKE '%' || TRIM(pp.city) || '%'
                  )
                )
@@ -159,7 +165,7 @@ let BookingsService = class BookingsService {
                     await this.database.query(`INSERT INTO public.booking_provider_requests (
                booking_id, provider_id, request_type, status
              )
-             VALUES ($1, $2, 'broadcast', 'pending')
+             VALUES ($1::uuid, $2::uuid, 'broadcast', 'pending')
              ON CONFLICT (booking_id, provider_id) DO NOTHING`, [booking.id, providerRow.user_id]);
                     await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, providerRow.user_id, {
                         title_en: 'New Service Request Available',
@@ -198,12 +204,12 @@ let BookingsService = class BookingsService {
                 sc.name_ur AS category_name_ur
          FROM public.bookings AS b
          JOIN public.service_categories AS sc ON sc.id = b.category_id
-         WHERE b.id = $1`, [booking.id]);
+         WHERE b.id = $1::uuid`, [booking.id]);
             const loc = locResult.rows[0];
             await this.assertTargetProviderEligible(client, providerId, booking.category_id, loc?.lat ?? null, loc?.lng ?? null, booking.city ?? null, booking.address_text ?? '');
             const existingRequest = await client.query(`SELECT provider_id, request_type, status
          FROM public.booking_provider_requests
-         WHERE booking_id = $1 AND provider_id = $2`, [booking.id, providerId]);
+         WHERE booking_id = $1::uuid AND provider_id = $2::uuid`, [booking.id, providerId]);
             if (existingRequest.rows[0] &&
                 existingRequest.rows[0].request_type === 'direct' &&
                 existingRequest.rows[0].status === 'pending' &&
@@ -216,13 +222,13 @@ let BookingsService = class BookingsService {
                 };
             }
             await client.query(`UPDATE public.bookings
-         SET target_provider_id = $2,
+         SET target_provider_id = $2::uuid,
              delivery_mode = 'direct'
-         WHERE id = $1`, [booking.id, providerId]);
+         WHERE id = $1::uuid`, [booking.id, providerId]);
             await client.query(`INSERT INTO public.booking_provider_requests (
            booking_id, provider_id, request_type, status
          )
-         VALUES ($1, $2, 'direct', 'pending')
+         VALUES ($1::uuid, $2::uuid, 'direct', 'pending')
          ON CONFLICT (booking_id, provider_id) DO UPDATE
            SET request_type = 'direct',
                status = 'pending'`, [booking.id, providerId]);
@@ -262,18 +268,18 @@ let BookingsService = class BookingsService {
                 sc.name_ur AS category_name_ur
          FROM public.bookings AS b
          JOIN public.service_categories AS sc ON sc.id = b.category_id
-         WHERE b.id = $1`, [booking.id]);
+         WHERE b.id = $1::uuid`, [booking.id]);
             const meta = metaResult.rows[0];
             await client.query(`UPDATE public.bookings
          SET target_provider_id = NULL,
              delivery_mode = 'broadcast',
              broadcasted_at = COALESCE(broadcasted_at, NOW())
-         WHERE id = $1`, [booking.id]);
+         WHERE id = $1::uuid`, [booking.id]);
             const eligibleProviders = await client.query(`SELECT DISTINCT pp.user_id
          FROM public.provider_profiles AS pp
          JOIN public.users AS u ON u.id = pp.user_id
          JOIN public.provider_services AS ps
-           ON ps.provider_id = pp.user_id AND ps.category_id = $1
+           ON ps.provider_id = pp.user_id AND ps.category_id = $1::int
          JOIN public.service_categories AS sc
            ON sc.id = ps.category_id AND sc.is_active = TRUE
          WHERE pp.is_online = TRUE
@@ -287,7 +293,10 @@ let BookingsService = class BookingsService {
                AND pp.current_location IS NOT NULL
                AND ST_DWithin(
                  pp.current_location,
-                 ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography,
+                 ST_SetSRID(
+                   ST_MakePoint($3::double precision, $2::double precision),
+                   4326
+                 )::geography,
                  10000
                )
              )
@@ -295,7 +304,7 @@ let BookingsService = class BookingsService {
                pp.city IS NOT NULL
                AND TRIM(pp.city) <> ''
                AND (
-                 ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+                 ($5::text IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text)))
                  OR $4::text ILIKE '%' || TRIM(pp.city) || '%'
                )
              )
@@ -314,7 +323,7 @@ let BookingsService = class BookingsService {
                 const insertedReq = await client.query(`INSERT INTO public.booking_provider_requests (
              booking_id, provider_id, request_type, status
            )
-           VALUES ($1, $2, 'broadcast', 'pending')
+           VALUES ($1::uuid, $2::uuid, 'broadcast', 'pending')
            ON CONFLICT (booking_id, provider_id) DO NOTHING
            RETURNING provider_id`, [booking.id, providerRow.user_id]);
                 if (insertedReq.rows[0]) {
@@ -341,7 +350,7 @@ let BookingsService = class BookingsService {
         const eligible = await this.database.query(`SELECT pp.user_id
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
-       WHERE pp.user_id = $1
+       WHERE pp.user_id = $1::uuid
          AND pp.is_online = TRUE
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
@@ -356,7 +365,7 @@ let BookingsService = class BookingsService {
         const result = await this.database.query(`SELECT b.id, b.category_id, category.slug AS category_slug,
               category.name_en AS category_name, b.pricing_mode, b.status,
               b.city, b.delivery_mode,
-              (b.target_provider_id = $1) AS is_direct_request,
+              (b.target_provider_id = $1::uuid) AS is_direct_request,
               b.booking_details,
               b.address_text, b.description, b.offered_price_pkr,
               ST_Y(b.pickup_location::geometry) AS lat,
@@ -369,7 +378,7 @@ let BookingsService = class BookingsService {
               END AS distance_km,
               b.created_at
        FROM public.bookings AS b
-       JOIN public.provider_profiles AS pp ON pp.user_id = $1
+       JOIN public.provider_profiles AS pp ON pp.user_id = $1::uuid
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps
          ON ps.provider_id = pp.user_id AND ps.category_id = b.category_id
@@ -383,12 +392,12 @@ let BookingsService = class BookingsService {
          AND u.is_active = TRUE
          AND (
            b.delivery_mode = 'broadcast'
-           OR b.target_provider_id = $1
+           OR b.target_provider_id = $1::uuid
            OR EXISTS (
              SELECT 1
              FROM public.booking_provider_requests AS r
              WHERE r.booking_id = b.id
-               AND r.provider_id = $1
+               AND r.provider_id = $1::uuid
                AND r.status = 'pending'
            )
          )
@@ -407,7 +416,7 @@ let BookingsService = class BookingsService {
              )
            )
          )
-       ORDER BY (b.target_provider_id = $1) DESC,
+       ORDER BY (b.target_provider_id = $1::uuid) DESC,
                 distance_km ASC NULLS LAST,
                 b.created_at DESC`, [user.id]);
         return result.rows.map((booking) => ({
@@ -445,7 +454,7 @@ let BookingsService = class BookingsService {
        LEFT JOIN public.users AS provider ON provider.id = b.provider_id
        LEFT JOIN public.provider_profiles AS profile
          ON profile.user_id = b.provider_id
-       WHERE b.customer_id = $1 OR b.provider_id = $1
+       WHERE b.customer_id = $1::uuid OR b.provider_id = $1::uuid
        ORDER BY b.created_at DESC
        LIMIT 50`, [user.id]);
         return result.rows.map((booking) => this.toMobileBooking(booking, user.role));
@@ -469,11 +478,11 @@ let BookingsService = class BookingsService {
                 Number.isFinite(counterOfferPkr) &&
                 counterOfferPkr >= 0;
             const result = await client.query(`UPDATE public.bookings
-         SET provider_id = $2,
+         SET provider_id = $2::uuid,
              status = 'accepted',
              quoted_price_pkr = CASE WHEN $3::numeric IS NOT NULL THEN $3::numeric ELSE quoted_price_pkr END,
              quote_approved = CASE WHEN $3::numeric IS NOT NULL THEN FALSE ELSE quote_approved END
-         WHERE id = $1
+         WHERE id = $1::uuid
            AND provider_id IS NULL
            AND status = 'searching'
          RETURNING id, provider_id, status, agreed_price_pkr, quoted_price_pkr`, [booking.id, user.id, hasCounterOffer ? counterOfferPkr : null]);
@@ -509,10 +518,10 @@ let BookingsService = class BookingsService {
                 throw new ConflictException('A quote can only be submitted for an accepted fixed-visit booking.');
             }
             const result = await client.query(`UPDATE public.bookings
-         SET quoted_price_pkr = $2,
-             work_notes = $3,
+         SET quoted_price_pkr = $2::numeric,
+             work_notes = $3::text,
              quote_approved = FALSE
-         WHERE id = $1
+         WHERE id = $1::uuid
          RETURNING id, quoted_price_pkr, work_notes, quote_approved`, [booking.id, quote.quoted_price_pkr, quote.work_notes?.trim() ?? null]);
             const savedQuote = result.rows[0];
             if (!savedQuote) {
@@ -547,7 +556,7 @@ let BookingsService = class BookingsService {
          SET agreed_price_pkr = quoted_price_pkr,
              quote_approved = TRUE,
              status = 'in_progress'
-         WHERE id = $1
+         WHERE id = $1::uuid
          RETURNING id, agreed_price_pkr, quote_approved, status`, [booking.id]);
             const approvedQuote = result.rows[0];
             if (!approvedQuote) {
@@ -567,7 +576,7 @@ let BookingsService = class BookingsService {
               offered_price_pkr, status, agreed_price_pkr, quoted_price_pkr,
               quote_approved
        FROM public.bookings
-       WHERE id = $1`, [bookingId]);
+       WHERE id = $1::uuid`, [bookingId]);
         const booking = bookingResult.rows[0];
         if (!booking) {
             throw new NotFoundException('Booking was not found.');
@@ -583,8 +592,8 @@ let BookingsService = class BookingsService {
        FROM public.booking_bids AS bb
        JOIN public.users AS u ON u.id = bb.provider_id
        JOIN public.provider_profiles AS pp ON pp.user_id = bb.provider_id
-       WHERE bb.booking_id = $1
-         AND ($2::varchar = 'customer' OR bb.provider_id = $3)
+       WHERE bb.booking_id = $1::uuid
+         AND ($2::text = 'customer' OR bb.provider_id = $3::uuid)
        ORDER BY bb.created_at DESC`, [bookingId, user.role, user.id]);
         return result.rows.map((row) => ({
             ...row,
@@ -602,7 +611,7 @@ let BookingsService = class BookingsService {
             const result = await client.query(`INSERT INTO public.booking_bids (
            booking_id, provider_id, offered_price_pkr, eta_minutes, note
          )
-         VALUES ($1, $2, $3, $4, $5)
+         VALUES ($1::uuid, $2::uuid, $3::numeric, $4::int, $5::text)
          RETURNING id, booking_id, provider_id, offered_price_pkr,
                    eta_minutes, note, status, created_at`, [
                 booking.id,
@@ -641,7 +650,7 @@ let BookingsService = class BookingsService {
             }
             const bidResult = await client.query(`SELECT id, provider_id, offered_price_pkr
          FROM public.booking_bids
-         WHERE id = $1 AND booking_id = $2 AND status = 'pending'
+         WHERE id = $1::uuid AND booking_id = $2::uuid AND status = 'pending'
          FOR UPDATE`, [bidId, booking.id]);
             const bid = bidResult.rows[0];
             if (!bid) {
@@ -649,11 +658,11 @@ let BookingsService = class BookingsService {
             }
             await this.assertProviderEligible(client, bid.provider_id, booking.category_id, booking.id);
             await client.query(`UPDATE public.bookings
-         SET provider_id = $2, agreed_price_pkr = $3, status = 'accepted'
-         WHERE id = $1 AND provider_id IS NULL AND status = 'bidding'`, [booking.id, bid.provider_id, bid.offered_price_pkr]);
+         SET provider_id = $2::uuid, agreed_price_pkr = $3::numeric, status = 'accepted'
+         WHERE id = $1::uuid AND provider_id IS NULL AND status = 'bidding'`, [booking.id, bid.provider_id, bid.offered_price_pkr]);
             await client.query(`UPDATE public.booking_bids
-         SET status = CASE WHEN id = $2 THEN 'accepted' ELSE 'rejected' END
-         WHERE booking_id = $1 AND status = 'pending'`, [booking.id, bid.id]);
+         SET status = CASE WHEN id = $2::uuid THEN 'accepted' ELSE 'rejected' END
+         WHERE booking_id = $1::uuid AND status = 'pending'`, [booking.id, bid.id]);
             await this.walletService.recordAcceptedBooking(client, {
                 id: booking.id,
                 provider_id: bid.provider_id,
@@ -708,12 +717,12 @@ let BookingsService = class BookingsService {
                 };
             }
             const result = await client.query(`UPDATE public.bookings
-         SET status = $2,
+         SET status = $2::text,
              completed_at = CASE
-               WHEN $2::varchar = 'completed' THEN NOW()
+               WHEN $2::text = 'completed' THEN NOW()
                ELSE completed_at
              END
-         WHERE id = $1
+         WHERE id = $1::uuid
          RETURNING id, status, completed_at`, [booking.id, nextStatus]);
             const updatedBooking = result.rows[0];
             if (!updatedBooking) {
@@ -728,7 +737,7 @@ let BookingsService = class BookingsService {
                 await client.query(`UPDATE public.provider_profiles
            SET total_jobs = total_jobs + 1,
                updated_at = NOW()
-           WHERE user_id = $1`, [completedBooking.provider_id]);
+           WHERE user_id = $1::uuid`, [completedBooking.provider_id]);
             }
             if (nextStatus === AllowedBookingStatus.Cancelled &&
                 user.role === AuthRole.Provider &&
@@ -737,12 +746,12 @@ let BookingsService = class BookingsService {
              user_id, booking_id, record_type, doc_or_issue_type, status, admin_notes
            )
            VALUES (
-             $1, $2, 'dispute', 'provider_cancelled_accepted_job', 'recorded',
+             $1::uuid, $2::uuid, 'dispute', 'provider_cancelled_accepted_job', 'recorded',
              'Provider cancelled an accepted booking; commission retained unless admin waives.'
            )`, [user.id, booking.id]);
                 const cancelCountResult = await client.query(`SELECT COUNT(*)::int AS count
            FROM public.kyc_and_disputes
-           WHERE user_id = $1
+           WHERE user_id = $1::uuid
              AND record_type = 'dispute'
              AND doc_or_issue_type = 'provider_cancelled_accepted_job'`, [user.id]);
                 const cancelCount = cancelCountResult.rows[0]?.count ?? 0;
@@ -751,7 +760,7 @@ let BookingsService = class BookingsService {
              SET is_locked = TRUE,
                  is_online = FALSE,
                  updated_at = NOW()
-             WHERE user_id = $1`, [user.id]);
+             WHERE user_id = $1::uuid`, [user.id]);
                     await this.notifications.notifyUser(client, user.id, {
                         title_en: 'Account suspended',
                         title_ur: 'اکاؤنٹ معطل کر دیا گیا',
@@ -775,7 +784,7 @@ let BookingsService = class BookingsService {
               offered_price_pkr,
               status, agreed_price_pkr, quoted_price_pkr, quote_approved
        FROM public.bookings
-       WHERE id = $1
+       WHERE id = $1::uuid
        FOR UPDATE`, [bookingId]);
         const booking = result.rows[0];
         if (!booking) {
@@ -786,11 +795,11 @@ let BookingsService = class BookingsService {
     async closePendingProviderRequests(client, bookingId, acceptedProviderId) {
         const closedResult = await client.query(`UPDATE public.booking_provider_requests
        SET status = CASE
-             WHEN provider_id = $2 THEN 'accepted'
+             WHEN provider_id = $2::uuid THEN 'accepted'
              ELSE 'closed'
            END,
            responded_at = NOW()
-       WHERE booking_id = $1 AND status = 'pending'
+       WHERE booking_id = $1::uuid AND status = 'pending'
        RETURNING provider_id`, [bookingId, acceptedProviderId]);
         const otherProviders = (closedResult?.rows ?? [])
             .map((row) => row.provider_id)
@@ -811,10 +820,10 @@ let BookingsService = class BookingsService {
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps
-         ON ps.provider_id = pp.user_id AND ps.category_id = $2
+         ON ps.provider_id = pp.user_id AND ps.category_id = $2::int
        JOIN public.service_categories AS category
          ON category.id = ps.category_id AND category.is_active = TRUE
-       WHERE pp.user_id = $1
+       WHERE pp.user_id = $1::uuid
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
@@ -825,7 +834,10 @@ let BookingsService = class BookingsService {
              AND pp.current_location IS NOT NULL
              AND ST_DWithin(
                pp.current_location,
-               ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography,
+               ST_SetSRID(
+                 ST_MakePoint($4::double precision, $3::double precision),
+                 4326
+               )::geography,
                10000
              )
            )
@@ -833,7 +845,7 @@ let BookingsService = class BookingsService {
              pp.city IS NOT NULL
              AND TRIM(pp.city) <> ''
              AND (
-               ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+               ($5::text IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text)))
                OR $6::text ILIKE '%' || TRIM(pp.city) || '%'
              )
            )
@@ -881,11 +893,11 @@ let BookingsService = class BookingsService {
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps
-         ON ps.provider_id = pp.user_id AND ps.category_id = $2
+         ON ps.provider_id = pp.user_id AND ps.category_id = $2::int
        JOIN public.service_categories AS category
          ON category.id = ps.category_id AND category.is_active = TRUE
-       JOIN public.bookings AS b ON b.id = $3
-       WHERE pp.user_id = $1
+       JOIN public.bookings AS b ON b.id = $3::uuid
+       WHERE pp.user_id = $1::uuid
          AND pp.is_online = TRUE
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE

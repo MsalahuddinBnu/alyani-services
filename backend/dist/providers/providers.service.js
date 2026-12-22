@@ -235,7 +235,10 @@ let ProvidersService = class ProvidersService {
                   WHEN pp.current_location IS NOT NULL THEN
                     ST_Distance(
                       pp.current_location,
-                      ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
+                      ST_SetSRID(
+                        ST_MakePoint($2::double precision, $1::double precision),
+                        4326
+                      )::geography
                     ) / 1000
                   ELSE NULL
                 END AS distance_km
@@ -247,20 +250,23 @@ let ProvidersService = class ProvidersService {
            AND pp.is_locked = FALSE
            AND u.is_active = TRUE
            AND sc.is_active = TRUE
-           AND ps.category_id = $3
+           AND ps.category_id = $3::int
            AND (
              (
                pp.current_location IS NOT NULL
                AND ST_DWithin(
                  pp.current_location,
-                 ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
-                 $4 * 1000
+                 ST_SetSRID(
+                   ST_MakePoint($2::double precision, $1::double precision),
+                   4326
+                 )::geography,
+                 $4::double precision * 1000
                )
              )
              OR (
-               $5::varchar IS NOT NULL
+               $5::text IS NOT NULL
                AND pp.city IS NOT NULL
-               AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5))
+               AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text))
              )
            )
          ORDER BY pp.is_online DESC,

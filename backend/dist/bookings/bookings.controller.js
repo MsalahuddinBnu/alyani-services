@@ -32,14 +32,17 @@ let BookingsController = class BookingsController {
     findMine(user) {
         return this.bookingsService.findMine(user);
     }
-    acceptFixedVisit(user, bookingId) {
-        return this.bookingsService.acceptFixedVisit(user, bookingId);
+    acceptFixedVisit(user, bookingId, body) {
+        return this.bookingsService.acceptFixedVisit(user, bookingId, body?.counter_offer_pkr);
     }
     quote(user, bookingId, quote) {
         return this.bookingsService.quote(user, bookingId, quote);
     }
     approveQuote(user, bookingId) {
         return this.bookingsService.approveQuote(user, bookingId);
+    }
+    listBids(user, bookingId) {
+        return this.bookingsService.listBids(user, bookingId);
     }
     createBid(user, bookingId, bid) {
         return this.bookingsService.createBid(user, bookingId, bid);
@@ -77,8 +80,9 @@ __decorate([
     Post(':id/accept'),
     __param(0, CurrentUser()),
     __param(1, Param('id', ParseUUIDPipe)),
+    __param(2, Body()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:paramtypes", [Object, String, Object]),
     __metadata("design:returntype", void 0)
 ], BookingsController.prototype, "acceptFixedVisit", null);
 __decorate([
@@ -98,6 +102,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], BookingsController.prototype, "approveQuote", null);
+__decorate([
+    Get(':id/bids'),
+    __param(0, CurrentUser()),
+    __param(1, Param('id', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], BookingsController.prototype, "listBids", null);
 __decorate([
     Post(':id/bids'),
     __param(0, CurrentUser()),

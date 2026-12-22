@@ -22,9 +22,10 @@ export declare class BookingsService {
         created_at: Date;
     }>;
     findAvailable(user: AuthenticatedUser): Promise<{
+        address_text: string;
         offered_price_pkr: number;
-        lat: number | null;
-        lng: number | null;
+        lat: null;
+        lng: null;
         distance_km: number | null;
         id: string;
         category_id: number;
@@ -32,11 +33,14 @@ export declare class BookingsService {
         category_name: string;
         pricing_mode: PricingMode;
         status: string;
-        address_text: string;
         description: string;
         created_at: Date;
     }[]>;
     findMine(user: AuthenticatedUser): Promise<{
+        customer_phone: string;
+        address_text: string;
+        pickup_lat: number | null;
+        pickup_lng: number | null;
         offered_price_pkr: number;
         agreed_price_pkr: number | null;
         quoted_price_pkr: number | null;
@@ -47,24 +51,32 @@ export declare class BookingsService {
         category_name: string;
         pricing_mode: PricingMode;
         status: string;
-        pickup_lat: number | null;
-        pickup_lng: number | null;
         provider_lat: number | null;
         provider_lng: number | null;
-        address_text: string;
         description: string;
         work_notes: string | null;
         quote_approved: boolean;
         created_at: Date;
         customer_name: string;
-        customer_phone: string;
         provider_name: string | null;
         provider_phone: string | null;
         provider_is_verified: boolean | null;
     }[]>;
-    acceptFixedVisit(user: AuthenticatedUser, bookingId: string): Promise<any>;
+    acceptFixedVisit(user: AuthenticatedUser, bookingId: string, counterOfferPkr?: number): Promise<any>;
     quote(user: AuthenticatedUser, bookingId: string, quote: ProviderQuoteDto): Promise<any>;
     approveQuote(user: AuthenticatedUser, bookingId: string): Promise<any>;
+    listBids(user: AuthenticatedUser, bookingId: string): Promise<{
+        offered_price_pkr: number;
+        id: string;
+        booking_id: string;
+        provider_id: string;
+        provider_name: string;
+        provider_is_verified: boolean;
+        eta_minutes: number;
+        note: string | null;
+        status: string;
+        created_at: Date;
+    }[]>;
     createBid(user: AuthenticatedUser, bookingId: string, bid: CreateBidDto): Promise<any>;
     acceptBid(user: AuthenticatedUser, bookingId: string, bidId: string): Promise<{
         booking_id: string;
@@ -75,6 +87,7 @@ export declare class BookingsService {
     updateStatus(user: AuthenticatedUser, bookingId: string, nextStatus: AllowedBookingStatus): Promise<any>;
     private getBookingForUpdate;
     private toMobileBooking;
+    private maskAddressToAreaCity;
     private assertProviderEligible;
     private assertAssignedProvider;
     private assertBookingParticipant;

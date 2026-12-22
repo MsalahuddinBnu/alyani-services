@@ -432,6 +432,10 @@ export class AdminService {
     });
   }
 
+  async waiveBookingCommission(bookingId: string) {
+    return this.walletService.waiveBookingCommission(bookingId);
+  }
+
   async getPendingKyc() {
     const result = await this.database.query<PendingKycRow>(
       `SELECT k.id, k.user_id, u.phone, u.full_name, profile.city,

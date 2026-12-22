@@ -48,6 +48,9 @@ let AdminController = class AdminController {
     settleProvider(userId, payment) {
         return this.adminService.settleProvider(userId, payment);
     }
+    waiveBookingCommission(bookingId) {
+        return this.adminService.waiveBookingCommission(bookingId);
+    }
     getPendingKyc() {
         return this.adminService.getPendingKyc();
     }
@@ -110,6 +113,13 @@ __decorate([
     __metadata("design:paramtypes", [String, SettleWalletDto]),
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "settleProvider", null);
+__decorate([
+    Post('bookings/:bookingId/waive-commission'),
+    __param(0, Param('bookingId', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "waiveBookingCommission", null);
 __decorate([
     Get('kyc/pending'),
     __metadata("design:type", Function),

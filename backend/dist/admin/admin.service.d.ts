@@ -94,6 +94,11 @@ export declare class AdminService {
         flat_lead_fee_pkr: number;
     }>;
     updateProviderCommissionLimits(userId: string, update: UpdateProviderCommissionLimitsDto): Promise<any>;
+    waiveBookingCommission(bookingId: string): Promise<{
+        booking_id: string;
+        provider_id: string;
+        waived_amount_pkr: number;
+    }>;
     getPendingKyc(): Promise<PendingKycRow[]>;
     reviewKyc(recordId: string, review: ReviewKycDto): Promise<{
         is_verified: boolean;

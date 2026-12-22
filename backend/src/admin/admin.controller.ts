@@ -72,6 +72,13 @@ export class AdminController {
     return this.adminService.settleProvider(userId, payment);
   }
 
+  @Post('bookings/:bookingId/waive-commission')
+  waiveBookingCommission(
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.adminService.waiveBookingCommission(bookingId);
+  }
+
   @Get('kyc/pending')
   getPendingKyc() {
     return this.adminService.getPendingKyc();

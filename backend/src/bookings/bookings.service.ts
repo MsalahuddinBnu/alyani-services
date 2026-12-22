@@ -98,6 +98,23 @@ interface AcceptedBidRow extends QueryResultRow {
   offered_price_pkr: string;
 }
 
+interface BookingBidListRow extends QueryResultRow {
+  id: string;
+  booking_id: string;
+  provider_id: string;
+  provider_name: string;
+  provider_is_verified: boolean;
+  offered_price_pkr: string;
+  eta_minutes: number;
+  note: string | null;
+  status: string;
+  created_at: Date;
+}
+
+interface CountRow extends QueryResultRow {
+  count: number;
+}
+
 @Injectable()
 export class BookingsService {
   constructor(
@@ -235,9 +252,11 @@ export class BookingsService {
 
     return result.rows.map((booking) => ({
       ...booking,
+      // Anti-bypass: hide exact street address and GPS coordinates until accepted
+      address_text: this.maskAddressToAreaCity(booking.address_text),
       offered_price_pkr: Number(booking.offered_price_pkr),
-      lat: booking.lat === null ? null : Number(booking.lat),
-      lng: booking.lng === null ? null : Number(booking.lng),
+      lat: null,
+      lng: null,
       distance_km:
         booking.distance_km === null ? null : Number(booking.distance_km),
     }));
@@ -278,10 +297,14 @@ export class BookingsService {
       [user.id],
     );
 
-    return result.rows.map((booking) => this.toMobileBooking(booking));
+    return result.rows.map((booking) => this.toMobileBooking(booking, user.role));
   }
 
-  async acceptFixedVisit(user: AuthenticatedUser, bookingId: string) {
+  async acceptFixedVisit(
+    user: AuthenticatedUser,
+    bookingId: string,
+    counterOfferPkr?: number,
+  ) {
     this.assertRole(user, AuthRole.Provider);
 
     return this.database.transaction(async (client) => {
@@ -296,12 +319,19 @@ export class BookingsService {
         booking.category_id,
         booking.id,
       );
+      const hasCounterOffer =
+        typeof counterOfferPkr === 'number' &&
+        Number.isFinite(counterOfferPkr) &&
+        counterOfferPkr >= 0;
       const result = await client.query(
         `UPDATE public.bookings
-         SET provider_id = $2, status = 'accepted'
+         SET provider_id = $2,
+             status = 'accepted',
+             quoted_price_pkr = CASE WHEN $3::numeric IS NOT NULL THEN $3::numeric ELSE quoted_price_pkr END,
+             quote_approved = CASE WHEN $3::numeric IS NOT NULL THEN FALSE ELSE quote_approved END
          WHERE id = $1
-         RETURNING id, provider_id, status, agreed_price_pkr`,
-        [booking.id, user.id],
+         RETURNING id, provider_id, status, agreed_price_pkr, quoted_price_pkr`,
+        [booking.id, user.id, hasCounterOffer ? counterOfferPkr : null],
       );
       const accepted = result.rows[0];
       if (!accepted) {
@@ -405,6 +435,48 @@ export class BookingsService {
     });
   }
 
+  async listBids(user: AuthenticatedUser, bookingId: string) {
+    if (user.role !== AuthRole.Customer && user.role !== AuthRole.Provider) {
+      throw new ForbiddenException('Only customers and providers can view bids.');
+    }
+
+    const bookingResult = await this.database.query<BookingWorkflowRow>(
+      `SELECT id, customer_id, provider_id, category_id, pricing_mode,
+              offered_price_pkr, status, agreed_price_pkr, quoted_price_pkr,
+              quote_approved
+       FROM public.bookings
+       WHERE id = $1`,
+      [bookingId],
+    );
+    const booking = bookingResult.rows[0];
+    if (!booking) {
+      throw new NotFoundException('Booking was not found.');
+    }
+    if (user.role === AuthRole.Customer && booking.customer_id !== user.id) {
+      throw new ForbiddenException('You cannot view bids for another customer.');
+    }
+
+    const result = await this.database.query<BookingBidListRow>(
+      `SELECT bb.id, bb.booking_id, bb.provider_id,
+              u.full_name AS provider_name,
+              pp.is_verified AS provider_is_verified,
+              bb.offered_price_pkr, bb.eta_minutes, bb.note, bb.status,
+              bb.created_at
+       FROM public.booking_bids AS bb
+       JOIN public.users AS u ON u.id = bb.provider_id
+       JOIN public.provider_profiles AS pp ON pp.user_id = bb.provider_id
+       WHERE bb.booking_id = $1
+         AND ($2::varchar = 'customer' OR bb.provider_id = $3)
+       ORDER BY bb.created_at DESC`,
+      [bookingId, user.role, user.id],
+    );
+
+    return result.rows.map((row) => ({
+      ...row,
+      offered_price_pkr: Number(row.offered_price_pkr),
+    }));
+  }
+
   async createBid(user: AuthenticatedUser, bookingId: string, bid: CreateBidDto) {
     this.assertRole(user, AuthRole.Provider);
 
@@ -496,6 +568,12 @@ export class BookingsService {
         category_id: booking.category_id,
         offered_amount_pkr: Number(bid.offered_price_pkr),
       });
+      await this.notifications.notifyUser(client, bid.provider_id, {
+        title_en: 'Your offer was accepted',
+        title_ur: 'آپ کی پیشکش قبول کر لی گئی',
+        body_en: 'The customer accepted your offer. You can now view their phone and address.',
+        body_ur: 'گاہک نے آپ کی پیشکش قبول کر لی ہے۔ اب آپ ان کا فون اور پتہ دیکھ سکتے ہیں۔',
+      });
 
       return {
         booking_id: booking.id,
@@ -574,6 +652,59 @@ export class BookingsService {
         });
       }
 
+      if (
+        nextStatus === AllowedBookingStatus.Cancelled &&
+        user.role === AuthRole.Provider &&
+        ['accepted', 'arrived', 'in_progress'].includes(booking.status)
+      ) {
+        // No free cancellation bypass: retain commission and track accepted-job cancellations.
+        await client.query(
+          `INSERT INTO public.kyc_and_disputes (
+             user_id, booking_id, record_type, doc_or_issue_type, status, admin_notes
+           )
+           VALUES (
+             $1, $2, 'dispute', 'provider_cancelled_accepted_job', 'recorded',
+             'Provider cancelled an accepted booking; commission retained unless admin waives.'
+           )`,
+          [user.id, booking.id],
+        );
+        const cancelCountResult = await client.query<CountRow>(
+          `SELECT COUNT(*)::int AS count
+           FROM public.kyc_and_disputes
+           WHERE user_id = $1
+             AND record_type = 'dispute'
+             AND doc_or_issue_type = 'provider_cancelled_accepted_job'`,
+          [user.id],
+        );
+        const cancelCount = cancelCountResult.rows[0]?.count ?? 0;
+        if (cancelCount > 2) {
+          await client.query(
+            `UPDATE public.provider_profiles
+             SET is_locked = TRUE,
+                 is_online = FALSE,
+                 updated_at = NOW()
+             WHERE user_id = $1`,
+            [user.id],
+          );
+          await this.notifications.notifyUser(client, user.id, {
+            title_en: 'Account suspended',
+            title_ur: 'اکاؤنٹ معطل کر دیا گیا',
+            body_en:
+              'Your account was suspended after cancelling more than 2 accepted jobs.',
+            body_ur:
+              '2 سے زیادہ قبول شدہ کام منسوخ کرنے پر آپ کا اکاؤنٹ معطل کر دیا گیا ہے۔',
+          });
+          await this.notifications.notifyAdmins(client, {
+            title_en: 'Provider auto-suspended',
+            title_ur: 'پرووائیڈر خودکار معطل',
+            body_en:
+              'A provider was auto-suspended for cancelling more than 2 accepted jobs.',
+            body_ur:
+              '2 سے زیادہ قبول شدہ کام منسوخ کرنے پر ایک پرووائیڈر کو معطل کر دیا گیا ہے۔',
+          });
+        }
+      }
+
       return updatedBooking;
     });
   }
@@ -598,9 +729,19 @@ export class BookingsService {
     return booking;
   }
 
-  private toMobileBooking(booking: MobileBookingRow) {
+  private toMobileBooking(booking: MobileBookingRow, role: AuthRole) {
+    const isUnacceptedProviderView =
+      role === AuthRole.Provider &&
+      ['searching', 'bidding'].includes(booking.status);
+
     return {
       ...booking,
+      customer_phone: isUnacceptedProviderView ? '' : booking.customer_phone,
+      address_text: isUnacceptedProviderView
+        ? this.maskAddressToAreaCity(booking.address_text)
+        : booking.address_text,
+      pickup_lat: isUnacceptedProviderView ? null : booking.pickup_lat,
+      pickup_lng: isUnacceptedProviderView ? null : booking.pickup_lng,
       offered_price_pkr: Number(booking.offered_price_pkr),
       agreed_price_pkr:
         booking.agreed_price_pkr === null
@@ -611,6 +752,24 @@ export class BookingsService {
           ? null
           : Number(booking.quoted_price_pkr),
     };
+  }
+
+  private maskAddressToAreaCity(addressText: string): string {
+    const parts = addressText
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.slice(-2).join(', ');
+    }
+    const stripped = addressText
+      .replace(
+        /\b(?:house|h|street|st|plot|flat|apt|apartment|suite|floor|block|sector|phase|no|#)\s*[-:.#]?\s*[a-z0-9/-]+/gi,
+        '',
+      )
+      .replace(/^[\s,.-]+|[\s,.-]+$/g, '')
+      .trim();
+    return stripped || 'City area';
   }
 
   private async assertProviderEligible(

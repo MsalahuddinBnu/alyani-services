@@ -24,7 +24,13 @@ export declare class SocialService {
     private readonly notifications;
     constructor(database: DatabaseService, notifications: NotificationsService);
     sendMessage(user: AuthenticatedUser, bookingId: string, message: CreateMessageDto): Promise<MessageRow>;
-    getMessages(user: AuthenticatedUser, bookingId: string): Promise<MessageRow[]>;
+    getMessages(user: AuthenticatedUser, bookingId: string): Promise<{
+        content: string;
+        id: string;
+        booking_id: string;
+        sender_id: string;
+        created_at: Date;
+    }[]>;
     submitKyc(user: AuthenticatedUser, request: SubmitKycDto): Promise<{
         is_verified: boolean;
         records: KycRecordRow[];

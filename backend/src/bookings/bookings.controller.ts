@@ -44,8 +44,13 @@ export class BookingsController {
   acceptFixedVisit(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) bookingId: string,
+    @Body() body?: { counter_offer_pkr?: number },
   ) {
-    return this.bookingsService.acceptFixedVisit(user, bookingId);
+    return this.bookingsService.acceptFixedVisit(
+      user,
+      bookingId,
+      body?.counter_offer_pkr,
+    );
   }
 
   @Post(':id/quote')
@@ -63,6 +68,14 @@ export class BookingsController {
     @Param('id', ParseUUIDPipe) bookingId: string,
   ) {
     return this.bookingsService.approveQuote(user, bookingId);
+  }
+
+  @Get(':id/bids')
+  listBids(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.bookingsService.listBids(user, bookingId);
   }
 
   @Post(':id/bids')

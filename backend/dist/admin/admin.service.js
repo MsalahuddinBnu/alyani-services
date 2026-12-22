@@ -277,6 +277,9 @@ let AdminService = class AdminService {
             };
         });
     }
+    async waiveBookingCommission(bookingId) {
+        return this.walletService.waiveBookingCommission(bookingId);
+    }
     async getPendingKyc() {
         const result = await this.database.query(`SELECT k.id, k.user_id, u.phone, u.full_name, profile.city,
               (SELECT string_agg(category.name_en, ', ' ORDER BY category.name_en)

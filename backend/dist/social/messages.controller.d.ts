@@ -5,5 +5,11 @@ export declare class MessagesController {
     private readonly socialService;
     constructor(socialService: SocialService);
     sendMessage(user: AuthenticatedUser, bookingId: string, message: CreateMessageDto): Promise<import("./social.service.js").MessageRow>;
-    getMessages(user: AuthenticatedUser, bookingId: string): Promise<import("./social.service.js").MessageRow[]>;
+    getMessages(user: AuthenticatedUser, bookingId: string): Promise<{
+        content: string;
+        id: string;
+        booking_id: string;
+        sender_id: string;
+        created_at: Date;
+    }[]>;
 }

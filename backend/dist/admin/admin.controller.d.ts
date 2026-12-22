@@ -78,6 +78,11 @@ export declare class AdminController {
             created_at: Date;
         };
     }>;
+    waiveBookingCommission(bookingId: string): Promise<{
+        booking_id: string;
+        provider_id: string;
+        waived_amount_pkr: number;
+    }>;
     getPendingKyc(): Promise<import("./admin.service.js").PendingKycRow[]>;
     reviewKyc(recordId: string, review: ReviewKycDto): Promise<{
         is_verified: boolean;

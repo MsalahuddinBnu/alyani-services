@@ -11,8 +11,26 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import type { CreateMessageDto } from './dto/create-message.dto.js';
 import type { SubmitKycDto } from './dto/submit-kyc.dto.js';
 
-interface BookingParticipantRow extends QueryResultRow {
+interface BookingChatRow extends QueryResultRow {
   id: string;
+  customer_id: string;
+  provider_id: string | null;
+  category_id: number;
+  status: string;
+}
+
+function maskPhoneNumbers(content: string): string {
+  // Mask Pakistani mobile/landline patterns (03xx, +92, 92, 0092) and 7+ digit sequences
+  return content
+    .replace(
+      /(?:\+?92|0092|0)[\s.-]*3\d{2}[\s.-]*\d{3}[\s.-]*\d{4}/g,
+      '[Phone hidden until booking accepted]',
+    )
+    .replace(
+      /(?:\+?92|0092|0)[\s.-]*\d{2,3}[\s.-]*\d{3,4}[\s.-]*\d{3,4}/g,
+      '[Phone hidden until booking accepted]',
+    )
+    .replace(/\b\d[\d\s.-]{6,}\d\b/g, '[Phone hidden until booking accepted]');
 }
 
 export interface MessageRow extends QueryResultRow {
@@ -48,12 +66,15 @@ export class SocialService {
     bookingId: string,
     message: CreateMessageDto,
   ) {
-    await this.assertBookingParticipant(user, bookingId);
+    const booking = await this.assertBookingParticipant(user, bookingId);
+    const isAccepted = !['searching', 'bidding'].includes(booking.status);
+    const rawContent = message.content.trim();
+    const content = isAccepted ? rawContent : maskPhoneNumbers(rawContent);
     const result = await this.database.query<MessageRow>(
       `INSERT INTO public.messages (booking_id, sender_id, content)
        VALUES ($1, $2, $3)
        RETURNING id, booking_id, sender_id, content, created_at`,
-      [bookingId, user.id, message.content.trim()],
+      [bookingId, user.id, content],
     );
     const savedMessage = result.rows[0];
     if (!savedMessage) {
@@ -63,7 +84,8 @@ export class SocialService {
   }
 
   async getMessages(user: AuthenticatedUser, bookingId: string) {
-    await this.assertBookingParticipant(user, bookingId);
+    const booking = await this.assertBookingParticipant(user, bookingId);
+    const isAccepted = !['searching', 'bidding'].includes(booking.status);
     const result = await this.database.query<MessageRow>(
       `SELECT id, booking_id, sender_id, content, created_at
        FROM public.messages
@@ -71,7 +93,12 @@ export class SocialService {
        ORDER BY created_at ASC, id ASC`,
       [bookingId],
     );
-    return result.rows;
+    return isAccepted
+      ? result.rows
+      : result.rows.map((row) => ({
+          ...row,
+          content: maskPhoneNumbers(row.content),
+        }));
   }
 
   async submitKyc(user: AuthenticatedUser, request: SubmitKycDto) {
@@ -158,18 +185,40 @@ export class SocialService {
   private async assertBookingParticipant(
     user: AuthenticatedUser,
     bookingId: string,
-  ): Promise<void> {
+  ): Promise<BookingChatRow> {
     if (user.role !== AuthRole.Customer && user.role !== AuthRole.Provider) {
       throw new ForbiddenException('Only booking participants can access chat.');
     }
-    const result = await this.database.query<BookingParticipantRow>(
-      `SELECT id FROM public.bookings
-       WHERE id = $1 AND (customer_id = $2 OR provider_id = $2)`,
-      [bookingId, user.id],
+    const result = await this.database.query<BookingChatRow>(
+      `SELECT b.id, b.customer_id, b.provider_id, b.category_id, b.status
+       FROM public.bookings AS b
+       WHERE b.id = $1
+         AND (
+           b.customer_id = $2
+           OR b.provider_id = $2
+           OR (
+             $3::varchar = 'provider'
+             AND b.status IN ('searching', 'bidding')
+             AND EXISTS (
+               SELECT 1
+               FROM public.provider_profiles AS pp
+               JOIN public.provider_services AS ps
+                 ON ps.provider_id = pp.user_id
+                AND ps.category_id = b.category_id
+               WHERE pp.user_id = $2
+                 AND pp.is_online = TRUE
+                 AND pp.is_verified = TRUE
+                 AND pp.is_locked = FALSE
+             )
+           )
+         )`,
+      [bookingId, user.id, user.role],
     );
-    if (!result.rows[0]) {
+    const booking = result.rows[0];
+    if (!booking) {
       throw new NotFoundException('Booking was not found for this user.');
     }
+    return booking;
   }
 
   private assertProvider(user: AuthenticatedUser): void {

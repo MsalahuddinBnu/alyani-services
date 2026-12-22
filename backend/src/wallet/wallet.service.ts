@@ -375,6 +375,65 @@ export class WalletService {
     }
   }
 
+  async waiveBookingCommission(bookingId: string) {
+    return this.database.transaction(async (client) => {
+      const commissionResult = await client.query<{
+        id: string;
+        provider_id: string;
+        amount_pkr: string;
+      }>(
+        `SELECT id, provider_id, amount_pkr
+         FROM public.wallet_ledger
+         WHERE booking_id = $1 AND entry_type = 'commission_due'`,
+        [bookingId],
+      );
+      const commission = commissionResult.rows[0];
+      if (!commission) {
+        throw new NotFoundException(
+          'No commission charge was found for this booking.',
+        );
+      }
+
+      const existingWaiver = await client.query<CommissionLedgerRow>(
+        `SELECT id
+         FROM public.wallet_ledger
+         WHERE booking_id = $1 AND entry_type = 'adjustment'`,
+        [bookingId],
+      );
+      if (existingWaiver.rows[0]) {
+        throw new ConflictException(
+          'Commission for this booking has already been waived.',
+        );
+      }
+
+      await client.query(
+        `INSERT INTO public.wallet_ledger (
+           provider_id, booking_id, entry_type, amount_pkr, payment_reference
+         )
+         VALUES ($1, $2, 'adjustment', $3, 'admin_commission_waiver')`,
+        [
+          commission.provider_id,
+          bookingId,
+          -Math.abs(Number(commission.amount_pkr)),
+        ],
+      );
+
+      await client.query(
+        `UPDATE public.provider_profiles
+         SET wallet_balance_pkr = GREATEST(0, wallet_balance_pkr - $2::numeric),
+             updated_at = NOW()
+         WHERE user_id = $1`,
+        [commission.provider_id, commission.amount_pkr],
+      );
+
+      return {
+        booking_id: bookingId,
+        provider_id: commission.provider_id,
+        waived_amount_pkr: Number(commission.amount_pkr),
+      };
+    });
+  }
+
   private assertProvider(user: AuthenticatedUser): void {
     if (user.role !== AuthRole.Provider) {
       throw new ForbiddenException('This wallet is only available to providers.');

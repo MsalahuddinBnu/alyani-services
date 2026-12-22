@@ -191,11 +191,100 @@ describe('BookingsService acceptance commission', () => {
     expect(jobs).toEqual([
       expect.objectContaining({
         id: 'job-1',
+        address_text: 'Model Town, Lahore',
         offered_price_pkr: 1000,
         lat: null,
         lng: null,
         distance_km: null,
       }),
     ]);
+  });
+
+  it('masks exact street/house address and GPS coordinates in findAvailable before acceptance', async () => {
+    const database = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'job-secret',
+              category_id: 7,
+              category_slug: 'ac-repair',
+              category_name: 'AC Repair',
+              pricing_mode: 'fixed_visit',
+              status: 'searching',
+              address_text: 'House 45-B, Street 9, Johar Town, Lahore',
+              description: 'AC service',
+              offered_price_pkr: '500.00',
+              lat: 31.4697,
+              lng: 74.2728,
+              distance_km: 2.3,
+              created_at: new Date(),
+            },
+          ],
+        }),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const jobs = await service.findAvailable(provider);
+    expect(jobs[0]).toMatchObject({
+      address_text: 'Johar Town, Lahore',
+      lat: null,
+      lng: null,
+      distance_km: 2.3,
+    });
+  });
+
+  it('retains commission and auto-suspends provider after cancelling more than 2 accepted jobs', async () => {
+    const acceptedBooking = {
+      id: 'booking-cancel-3',
+      customer_id: 'customer-id',
+      provider_id: provider.id,
+      category_id: 7,
+      pricing_mode: 'fixed_visit',
+      status: 'accepted',
+      offered_price_pkr: '500.00',
+      agreed_price_pkr: null,
+      quoted_price_pkr: null,
+      quote_approved: false,
+    };
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [acceptedBooking] })
+        .mockResolvedValueOnce({
+          rows: [{ id: acceptedBooking.id, status: 'cancelled', completed_at: null }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ count: 3 }] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const database = {
+      transaction: (work: (client: never) => Promise<unknown>) =>
+        work(client as never),
+    };
+    const notifications = {
+      notifyUser: vi.fn().mockResolvedValue(undefined),
+      notifyAdmins: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    await service.updateStatus(provider, acceptedBooking.id, 'cancelled' as never);
+
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('SET is_locked = TRUE'),
+      [provider.id],
+    );
+    expect(notifications.notifyUser).toHaveBeenCalledOnce();
+    expect(notifications.notifyAdmins).toHaveBeenCalledOnce();
   });
 });

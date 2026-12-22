@@ -71,5 +71,10 @@ export declare class WalletService {
         };
     }>;
     private addCommissionBalance;
+    waiveBookingCommission(bookingId: string): Promise<{
+        booking_id: string;
+        provider_id: string;
+        waived_amount_pkr: number;
+    }>;
     private assertProvider;
 }

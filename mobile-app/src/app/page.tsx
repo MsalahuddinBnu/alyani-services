@@ -80,6 +80,8 @@ type Booking = {
 
 type AvailableJob = {
   id: string;
+  category_id?: number;
+  category_slug?: string;
   category_name: string;
   pricing_mode: "fixed_visit" | "bidding";
   status: string;
@@ -89,6 +91,19 @@ type AvailableJob = {
   lat: number | null;
   lng: number | null;
   distance_km: number | null;
+};
+
+type BookingBid = {
+  id: string;
+  booking_id: string;
+  provider_id: string;
+  provider_name: string;
+  provider_is_verified: boolean;
+  offered_price_pkr: number;
+  eta_minutes: number;
+  note: string | null;
+  status: string;
+  created_at: string;
 };
 
 type LocationStatus = "idle" | "requesting" | "granted" | "blocked";
@@ -312,6 +327,15 @@ function safePhone(phone: string | null | undefined) {
 
 function statusLabel(status: string) {
   return status.replaceAll("_", " ");
+}
+
+function cleanDescription(description: string) {
+  const cleaned = description
+    .replace(/\b(?:no\s+quantity|n\/a|none|nil|null)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,.-]+|[\s,.-]+$/g, "")
+    .trim();
+  return cleaned || "Service request";
 }
 
 function isActive(booking: Booking) {
@@ -611,6 +635,10 @@ export default function Home() {
   const [quoteNotes, setQuoteNotes] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
+  const [bookingBids, setBookingBids] = useState<BookingBid[]>([]);
+  const [chatJobId, setChatJobId] = useState<string | null>(null);
+  const [chatJobMessages, setChatJobMessages] = useState<Message[]>([]);
+  const [chatJobDraft, setChatJobDraft] = useState("");
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingJobs, setLoadingJobs] = useState(false);
@@ -885,33 +913,71 @@ export default function Home() {
   }, [token, user, providerOnboardingRequired]);
 
   const activeBookingId = activeBooking?.id;
+  const activeBookingPricingMode = activeBooking?.pricing_mode;
+  const activeBookingStatus = activeBooking?.status;
   useEffect(() => {
     if (!token || !activeBookingId) return;
     let cancelled = false;
-    const loadMessages = async () => {
+    const loadMessagesAndBids = async () => {
       try {
         const result = await apiRequest<Message[]>(
           `/bookings/${activeBookingId}/messages`,
           token,
         );
         if (!cancelled) setMessages(result);
+        if (
+          role === "customer" &&
+          activeBookingPricingMode === "bidding" &&
+          activeBookingStatus === "bidding"
+        ) {
+          const bids = await apiRequest<BookingBid[]>(
+            `/bookings/${activeBookingId}/bids`,
+            token,
+          );
+          if (!cancelled) setBookingBids(bids);
+        } else if (!cancelled) {
+          setBookingBids([]);
+        }
       } catch (requestError) {
         if (!cancelled) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Could not load booking messages.",
-          );
+          console.error("Could not load booking messages or bids.", requestError);
         }
       }
     };
-    void loadMessages();
-    const timer = window.setInterval(() => void loadMessages(), 5000);
+    void loadMessagesAndBids();
+    const timer = window.setInterval(() => void loadMessagesAndBids(), 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [token, activeBookingId]);
+  }, [token, activeBookingId, activeBookingPricingMode, activeBookingStatus, role]);
+
+  useEffect(() => {
+    if (!token || !chatJobId) {
+      setChatJobMessages([]);
+      return;
+    }
+    let cancelled = false;
+    const loadJobChat = async () => {
+      try {
+        const result = await apiRequest<Message[]>(
+          `/bookings/${chatJobId}/messages`,
+          token,
+        );
+        if (!cancelled) setChatJobMessages(result);
+      } catch (chatError) {
+        if (!cancelled) {
+          console.error("Could not load pending job chat.", chatError);
+        }
+      }
+    };
+    void loadJobChat();
+    const timer = window.setInterval(() => void loadJobChat(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [token, chatJobId]);
 
   function acceptAuth(response: AuthResponse) {
     setToken(response.access_token);
@@ -1153,31 +1219,54 @@ export default function Home() {
     }
   }
 
-  async function acceptVisit(booking: AvailableJob) {
+  async function acceptVisit(booking: AvailableJob, counterOfferPkr?: number) {
     if (!token) return;
-    const mapWindow = window.open("about:blank", "_blank");
-    if (mapWindow) mapWindow.opener = null;
     setBusy(true);
     setError("");
     try {
-      await apiRequest(`/bookings/${booking.id}/accept`, token, { method: "POST" });
+      if (booking.pricing_mode === "bidding") {
+        const offerAmount =
+          typeof counterOfferPkr === "number" && Number.isFinite(counterOfferPkr)
+            ? counterOfferPkr
+            : booking.offered_price_pkr;
+        await apiRequest(`/bookings/${booking.id}/bids`, token, {
+          method: "POST",
+          body: JSON.stringify({
+            offered_price_pkr: offerAmount,
+            eta_minutes: 30,
+            note:
+              typeof counterOfferPkr === "number"
+                ? `Counter-offer: PKR ${offerAmount}`
+                : "Accepted at customer budget",
+          }),
+        });
+        setNotice(
+          `Offer of ${formatPkr(offerAmount)} sent to the customer. You will get their phone & address once they accept.`,
+        );
+        await loadAvailableJobs();
+        setBusy(false);
+        return;
+      }
+
+      await apiRequest(`/bookings/${booking.id}/accept`, token, {
+        method: "POST",
+        ...(typeof counterOfferPkr === "number" && Number.isFinite(counterOfferPkr)
+          ? { body: JSON.stringify({ counter_offer_pkr: counterOfferPkr }) }
+          : {}),
+      });
     } catch (requestError) {
-      if (mapWindow && !mapWindow.closed) mapWindow.close();
-      setError(requestError instanceof Error ? requestError.message : "Could not accept visit.");
+      setError(requestError instanceof Error ? requestError.message : "Could not accept job.");
       setBusy(false);
       return;
     }
 
-    if (mapWindow) {
-      const mapUrl =
-        booking.lat !== null && booking.lng !== null
-          ? `https://www.google.com/maps/dir/?api=1&destination=${booking.lat},${booking.lng}`
-          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(booking.address_text)}`;
-      mapWindow.location.replace(mapUrl);
-    }
     setSelectedBookingId(booking.id);
     setTab("active");
-    setNotice("Visit accepted. Navigate to the customer and submit your quote after inspection.");
+    setNotice(
+      typeof counterOfferPkr === "number"
+        ? "Job accepted with your counter-offer. Customer phone and exact address are now unlocked."
+        : "Job accepted! Customer phone and exact address are now unlocked.",
+    );
     try {
       const [nextBookings, nextWallet, nextStatus] = await Promise.all([
         apiRequest<Booking[]>("/bookings/mine", token),
@@ -1187,12 +1276,90 @@ export default function Home() {
       setBookings(nextBookings);
       setWallet(nextWallet);
       setProviderStatus(nextStatus);
+      const acceptedBooking = nextBookings.find((b) => b.id === booking.id);
+      const mapUrl =
+        acceptedBooking &&
+        typeof acceptedBooking.pickup_lat === "number" &&
+        typeof acceptedBooking.pickup_lng === "number"
+          ? `https://www.google.com/maps/dir/?api=1&destination=${acceptedBooking.pickup_lat},${acceptedBooking.pickup_lng}`
+          : acceptedBooking
+            ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(acceptedBooking.address_text)}`
+            : null;
+      if (mapUrl) {
+        window.open(mapUrl, "_blank", "noopener,noreferrer");
+      }
     } catch (refreshError) {
       setError(
         refreshError instanceof Error
           ? `Visit accepted, but refresh failed: ${refreshError.message}`
           : "Visit accepted, but booking details could not be refreshed.",
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function acceptCustomerBid(bidId: string) {
+    if (!token || !activeBooking) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/bookings/${activeBooking.id}/bids/${bidId}/accept`, token, {
+        method: "POST",
+      });
+      setNotice("Offer accepted! Provider contact details are now unlocked.");
+      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
+      setBookingBids([]);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not accept offer.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelActiveBooking() {
+    if (!token || !activeBooking) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/bookings/${activeBooking.id}/status`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "cancelled" }),
+      });
+      setNotice("Booking cancelled.");
+      const nextBookings = await apiRequest<Booking[]>("/bookings/mine", token);
+      setBookings(nextBookings);
+      if (role === "provider") {
+        const [nextWallet, nextStatus] = await Promise.all([
+          apiRequest<Wallet>("/wallet/me", token),
+          apiRequest<ProviderStatus>("/providers/me", token),
+        ]);
+        setWallet(nextWallet);
+        setProviderStatus(nextStatus);
+      }
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not cancel booking.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendPendingJobMessage(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token || !chatJobId || !chatJobDraft.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/bookings/${chatJobId}/messages`, token, {
+        method: "POST",
+        body: JSON.stringify({ content: chatJobDraft.trim() }),
+      });
+      setChatJobDraft("");
+      setChatJobMessages(
+        await apiRequest<Message[]>(`/bookings/${chatJobId}/messages`, token),
+      );
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not send message.");
     } finally {
       setBusy(false);
     }
@@ -1524,10 +1691,10 @@ export default function Home() {
 
   return (
     <main
-      className="min-h-screen bg-[#060D1A] pb-[calc(6rem+env(safe-area-inset-bottom))] text-slate-100"
+      className="min-h-screen bg-[#070D1A] pb-[calc(6rem+env(safe-area-inset-bottom))] text-slate-100"
       dir={language === "ur" ? "rtl" : "ltr"}
     >
-      <header className="sticky top-0 z-20 border-b border-white/[0.07] bg-[#060D1A]/95 px-4 py-3 backdrop-blur-xl">
+      <header className="sticky top-0 z-20 border-b border-white/[0.07] bg-[#070D1A]/95 px-4 py-3 backdrop-blur-xl">
         <div className="mx-auto flex max-w-lg items-center justify-between">
           <div className="flex items-center gap-2">
             {tab !== (role === "customer" ? "home" : "dashboard") && (
@@ -1661,44 +1828,46 @@ export default function Home() {
                   {categories.length} services
                 </span>
               </div>
-              <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 {homeCategories.map((category) => (
-                  <article
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0A1424] p-4"
+                  <button
+                    className="group flex flex-col items-center justify-between rounded-2xl border border-white/[0.08] bg-[#0B1325] p-3 text-center transition hover:border-[#00F5D4]/45 hover:bg-[#0F1A31] disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={!category.is_active}
                     key={category.id}
+                    onClick={() => {
+                      setSelectedCategoryId(String(category.id));
+                      setOfferedPrice(
+                        category.pricing_mode === "bidding" ? "" : "500",
+                      );
+                      navigate("new");
+                    }}
+                    type="button"
                   >
-                    <div className="min-w-0">
-                      <h3 className="font-semibold">{categoryName(category, language)}</h3>
-                      <p className="mt-1 text-xs text-slate-500">
-                        {!category.is_active
-                          ? "Not currently active"
-                          : category.pricing_mode === "fixed_visit"
-                            ? `${formatPkr(category.base_visit_fee_pkr)} fixed visit fee`
-                            : "Provider bids on your request"}
-                      </p>
-                      {category.is_active &&
-                        category.pricing_mode === "fixed_visit" && (
-                          <p className="mt-2 text-xs text-[#00F5D4]">
-                            {nearbyCounts[category.id] ?? 0} verified providers nearby
-                          </p>
-                        )}
-                    </div>
-                    <button
-                      className="shrink-0 rounded-xl border border-[#00F5D4]/25 px-3 py-2 text-xs font-bold text-[#00F5D4] disabled:cursor-not-allowed disabled:opacity-40"
-                      disabled={!category.is_active}
-                      onClick={() => {
-                        setSelectedCategoryId(String(category.id));
-                        setOfferedPrice("500");
-                        navigate("new");
-                      }}
-                      type="button"
-                    >
-                      {t.bookNow}
-                    </button>
-                  </article>
+                    <span className="grid h-10 w-10 place-items-center rounded-xl bg-[#00F5D4]/10 text-[#00F5D4] transition group-hover:bg-[#00F5D4]/20">
+                      <CategorySvgIcon slug={category.slug} />
+                    </span>
+                    <span className="mt-2 line-clamp-2 text-xs font-bold leading-tight text-slate-100">
+                      {categoryName(category, language)}
+                    </span>
+                    <span className="mt-1.5 text-[10px] font-semibold text-[#00F5D4]">
+                      {!category.is_active
+                        ? "Soon"
+                        : category.pricing_mode === "fixed_visit"
+                          ? `${formatPkr(category.base_visit_fee_pkr)}`
+                          : language === "ur"
+                            ? "بولی"
+                            : "Bidding"}
+                    </span>
+                    {category.is_active &&
+                      category.pricing_mode === "fixed_visit" && (
+                        <span className="mt-1 rounded-full bg-white/[0.05] px-2 py-0.5 text-[9px] text-slate-400">
+                          {nearbyCounts[category.id] ?? 0} nearby
+                        </span>
+                      )}
+                  </button>
                 ))}
                 {homeCategories.length === 0 && (
-                  <p className="rounded-2xl border border-white/10 p-4 text-sm text-slate-400">
+                  <p className="col-span-3 rounded-2xl border border-white/10 p-4 text-sm text-slate-400">
                     Service categories are loading or unavailable.
                   </p>
                 )}
@@ -1808,12 +1977,15 @@ export default function Home() {
         {role === "customer" && tab === "active" && (
           <ActiveBookingView
             activeBooking={activeBooking}
+            bids={bookingBids}
             bookings={bookings}
             busy={busy}
             language={language}
             messages={messages}
             messageDraft={messageDraft}
+            onAcceptBid={acceptCustomerBid}
             onApproveQuote={approveQuote}
+            onCancelBooking={cancelActiveBooking}
             onChoose={(id) => setSelectedBookingId(id)}
             onDraftChange={setMessageDraft}
             onRefresh={refreshBookings}
@@ -1853,37 +2025,34 @@ export default function Home() {
                 </span>
               </div>
               <div className="mt-5">
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Your services
+                <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Your skills ({selectedCategoryIds.length} selected)
                 </p>
-                <div className="space-y-2">
-                  {homeCategories.map((category) => (
-                    <label
-                      className="flex items-center gap-3 rounded-xl border border-white/[0.07] px-3 py-3 text-sm"
-                      key={category.id}
-                    >
-                      <input
-                        checked={selectedCategoryIds.includes(category.id)}
-                        className="h-4 w-4 accent-[#00F5D4]"
-                        onChange={(event) =>
+                <div className="flex flex-wrap gap-2">
+                  {homeCategories.map((category) => {
+                    const selected = selectedCategoryIds.includes(category.id);
+                    return (
+                      <button
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                          selected
+                            ? "border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]"
+                            : "border-white/10 bg-[#070D1A] text-slate-400 hover:border-white/25 hover:text-slate-200"
+                        }`}
+                        key={category.id}
+                        onClick={() =>
                           setSelectedCategoryIds((current) =>
-                            event.target.checked
-                              ? [...current, category.id]
-                              : current.filter((id) => id !== category.id),
+                            selected
+                              ? current.filter((id) => id !== category.id)
+                              : [...current, category.id],
                           )
                         }
-                        type="checkbox"
-                      />
-                      <span>{categoryName(category, language)}</span>
-                      <span className="ms-auto text-xs text-slate-500">
-                        {!category.is_active
-                          ? "Not currently active"
-                          : category.pricing_mode === "fixed_visit"
-                            ? `${formatPkr(category.base_visit_fee_pkr)} visit`
-                            : "Bidding"}
-                      </span>
-                    </label>
-                  ))}
+                        type="button"
+                      >
+                        <span>{selected ? "✓" : "+"}</span>
+                        <span>{categoryName(category, language)}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <button
@@ -1940,13 +2109,24 @@ export default function Home() {
                   {availableJobs.map((job) => (
                     <ProviderJobCard
                       busy={busy}
+                      chatDraft={chatJobDraft}
+                      chatMessages={chatJobMessages}
+                      chatOpen={chatJobId === job.id}
                       fallbackCity={fallbackCity}
                       isVerified={Boolean(providerStatus?.is_verified)}
                       job={job}
                       key={job.id}
                       language={language}
-                      onAccept={() => void acceptVisit(job)}
+                      onAccept={(counterOffer) => void acceptVisit(job, counterOffer)}
+                      onChatDraftChange={setChatJobDraft}
+                      onSendChat={sendPendingJobMessage}
+                      onToggleChat={() =>
+                        setChatJobId((current) =>
+                          current === job.id ? null : job.id,
+                        )
+                      }
                       t={t}
+                      userId={user.id}
                     />
                   ))}
                 </div>
@@ -2055,13 +2235,24 @@ export default function Home() {
               availableJobs.map((job) => (
                 <ProviderJobCard
                   busy={busy}
+                  chatDraft={chatJobDraft}
+                  chatMessages={chatJobMessages}
+                  chatOpen={chatJobId === job.id}
                   fallbackCity={fallbackCity}
                   isVerified={Boolean(providerStatus?.is_verified)}
                   job={job}
                   key={job.id}
                   language={language}
-                  onAccept={() => void acceptVisit(job)}
+                  onAccept={(counterOffer) => void acceptVisit(job, counterOffer)}
+                  onChatDraftChange={setChatJobDraft}
+                  onSendChat={sendPendingJobMessage}
+                  onToggleChat={() =>
+                    setChatJobId((current) =>
+                      current === job.id ? null : job.id,
+                    )
+                  }
                   t={t}
+                  userId={user.id}
                 />
               ))
             )}
@@ -2076,6 +2267,7 @@ export default function Home() {
             language={language}
             messages={messages}
             messageDraft={messageDraft}
+            onCancelBooking={cancelActiveBooking}
             onChoose={(id) => setSelectedBookingId(id)}
             onDraftChange={setMessageDraft}
             onRefresh={refreshBookings}
@@ -2150,12 +2342,15 @@ export default function Home() {
 
 function ActiveBookingView({
   activeBooking,
+  bids = [],
   bookings,
   busy,
   language,
   messages,
   messageDraft,
+  onAcceptBid,
   onApproveQuote,
+  onCancelBooking,
   onChoose,
   onDraftChange,
   onRefresh,
@@ -2171,12 +2366,15 @@ function ActiveBookingView({
   userId,
 }: {
   activeBooking?: Booking;
+  bids?: BookingBid[];
   bookings: Booking[];
   busy: boolean;
   language: Language;
   messages: Message[];
   messageDraft: string;
+  onAcceptBid?: (bidId: string) => void;
   onApproveQuote?: () => void;
+  onCancelBooking?: () => void;
   onChoose: (id: string) => void;
   onDraftChange: (value: string) => void;
   onRefresh: () => void;
@@ -2222,7 +2420,7 @@ function ActiveBookingView({
         </div>
       ) : (
         <>
-          <article className="rounded-2xl border border-[#00F5D4]/15 bg-[#0A1424] p-5">
+          <article className="rounded-2xl border border-[#00F5D4]/15 bg-[#0B1325] p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs text-slate-500">{activeBooking.category_name}</p>
@@ -2234,8 +2432,9 @@ function ActiveBookingView({
                   : statusLabel(activeBooking.status)}
               </span>
             </div>
+            <BookingStepTracker status={activeBooking.status} />
             <p className="mt-4 text-sm leading-6 text-slate-300">
-              {activeBooking.description}
+              {cleanDescription(activeBooking.description)}
             </p>
             <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-[#060D1A]/75 p-3 text-sm">
               <div>
@@ -2264,6 +2463,87 @@ function ActiveBookingView({
           </article>
 
           {role === "provider" &&
+            !["searching", "bidding"].includes(activeBooking.status) &&
+            activeBooking.customer_phone && (
+              <article className="rounded-2xl border border-[#00F5D4]/25 bg-[#0B1325] p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs text-slate-400">Customer unlocked</p>
+                    <h3 className="mt-1 font-bold text-white">
+                      {activeBooking.customer_name}
+                    </h3>
+                    <p className="mt-1 text-sm font-semibold text-[#00F5D4]" dir="ltr">
+                      {activeBooking.customer_phone}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <a
+                      className="rounded-lg bg-[#00F5D4] px-3.5 py-2 text-center text-xs font-bold text-[#04101C]"
+                      href={`tel:${activeBooking.customer_phone}`}
+                    >
+                      Call Customer
+                    </a>
+                    {safePhone(activeBooking.customer_phone) && (
+                      <a
+                        className="rounded-lg border border-[#00F5D4]/25 px-3.5 py-2 text-center text-xs font-semibold text-[#00F5D4]"
+                        href={`https://wa.me/${safePhone(activeBooking.customer_phone)}`}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        WhatsApp
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </article>
+            )}
+
+          {role === "customer" &&
+            activeBooking.pricing_mode === "bidding" &&
+            activeBooking.status === "bidding" && (
+              <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#0B1325] p-4">
+                <h3 className="font-bold text-white">
+                  Provider Offers ({bids.length})
+                </h3>
+                {bids.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-400">
+                    Waiting for providers to accept or send counter-offers...
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    {bids.map((bid) => (
+                      <div
+                        className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#070D1A] p-3"
+                        key={bid.id}
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-white">
+                            {bid.provider_name}
+                          </p>
+                          <p className="mt-0.5 text-xs font-semibold text-[#00F5D4]">
+                            {formatPkr(bid.offered_price_pkr)} · ETA {bid.eta_minutes}m
+                          </p>
+                          {bid.note && (
+                            <p className="mt-1 text-xs text-slate-400">{bid.note}</p>
+                          )}
+                        </div>
+                        <button
+                          className="shrink-0 rounded-xl bg-[#00F5D4] px-3.5 py-2 text-xs font-bold text-[#04101C] disabled:opacity-50"
+                          disabled={busy}
+                          onClick={() => onAcceptBid?.(bid.id)}
+                          type="button"
+                        >
+                          Accept Offer
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </article>
+            )}
+
+          {role === "provider" &&
+            !["searching", "bidding"].includes(activeBooking.status) &&
             typeof activeBooking.pickup_lat === "number" &&
             typeof activeBooking.pickup_lng === "number" && (
               <a
@@ -2429,8 +2709,15 @@ function ActiveBookingView({
             </ActionButton>
           )}
 
-          <article className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-4">
-            <h3 className="font-semibold">{t.chat}</h3>
+          <article className="rounded-2xl border border-white/[0.08] bg-[#0B1325] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold">{t.chat}</h3>
+              {["searching", "bidding"].includes(activeBooking.status) && (
+                <span className="rounded-full border border-amber-300/20 bg-amber-300/10 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                  Phone numbers masked until accepted
+                </span>
+              )}
+            </div>
             <div className="mt-3 max-h-56 space-y-2 overflow-y-auto rounded-xl bg-[#060D1A] p-3">
               {messages.length === 0 ? (
                 <p className="py-4 text-center text-xs text-slate-500">
@@ -2473,6 +2760,25 @@ function ActiveBookingView({
               </button>
             </form>
           </article>
+
+          {!["completed", "cancelled", "disputed"].includes(activeBooking.status) && (
+            <div className="rounded-2xl border border-rose-400/20 bg-rose-400/[0.05] p-4">
+              {role === "provider" &&
+                !["searching", "bidding"].includes(activeBooking.status) && (
+                  <p className="mb-3 text-xs text-rose-200/80">
+                    Cancelling an accepted job does not waive commission unless approved by Admin. Cancelling more than 2 accepted jobs suspends your account.
+                  </p>
+                )}
+              <button
+                className="w-full rounded-xl border border-rose-400/30 px-4 py-2.5 text-xs font-bold text-rose-200 hover:bg-rose-400/10 disabled:opacity-50"
+                disabled={busy}
+                onClick={() => onCancelBooking?.()}
+                type="button"
+              >
+                Cancel booking
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -2623,68 +2929,262 @@ function ActionButton({
 
 function ProviderJobCard({
   busy,
+  chatDraft,
+  chatMessages,
+  chatOpen,
   fallbackCity,
   isVerified,
   job,
   language,
   onAccept,
+  onChatDraftChange,
+  onSendChat,
+  onToggleChat,
   t,
+  userId,
 }: {
   busy: boolean;
+  chatDraft: string;
+  chatMessages: Message[];
+  chatOpen: boolean;
   fallbackCity: string;
   isVerified: boolean;
   job: AvailableJob;
   language: Language;
-  onAccept: () => void;
+  onAccept: (counterOfferPkr?: number) => void;
+  onChatDraftChange: (value: string) => void;
+  onSendChat: (event: React.FormEvent<HTMLFormElement>) => void;
+  onToggleChat: () => void;
   t: Record<string, string>;
+  userId: string;
 }) {
-  const mapPreviewUrl =
-    job.lat !== null && job.lng !== null
-      ? `https://www.google.com/maps/search/?api=1&query=${job.lat},${job.lng}`
-      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(job.address_text)}`;
+  const [counterOffer, setCounterOffer] = useState("");
+  const parsedCounter = Number(counterOffer);
+  const hasCounter =
+    counterOffer.trim() !== "" &&
+    Number.isFinite(parsedCounter) &&
+    parsedCounter >= 0;
 
   return (
-    <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#060D1A]/75 p-4">
+    <article className="rounded-2xl border border-[#00F5D4]/20 bg-[#070D1A]/90 p-4 shadow-lg shadow-black/20">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-bold text-white">{job.category_name}</h3>
-          <p className="mt-1 text-xs text-slate-400">{job.address_text}</p>
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#00F5D4]/10 text-[#00F5D4]">
+            <CategorySvgIcon slug={job.category_slug ?? ""} />
+          </span>
+          <div>
+            <h3 className="font-bold text-white">{job.category_name}</h3>
+            <p className="mt-0.5 text-xs text-slate-400">{job.address_text}</p>
+          </div>
         </div>
-        <span className="rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
+        <span className="shrink-0 rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
           {formatPkr(job.offered_price_pkr)}
         </span>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
-        <span className="font-semibold text-[#00F5D4]">
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+        <span className="rounded-full bg-[#00F5D4]/10 px-2.5 py-0.5 font-semibold text-[#00F5D4]">
           {job.distance_km !== null
             ? `${job.distance_km.toFixed(1)} km away`
-            : `City match: ${fallbackCity}`}
+            : `City: ${fallbackCity}`}
         </span>
-        <a
-          className="text-slate-400 underline underline-offset-4 hover:text-white"
-          href={mapPreviewUrl}
-          rel="noreferrer"
-          target="_blank"
-        >
-          Preview map
-        </a>
+        <span className="rounded-full bg-white/[0.05] px-2.5 py-0.5 text-slate-400">
+          {job.pricing_mode === "bidding" ? "Bidding" : "Fixed Visit"}
+        </span>
+        <span className="text-[11px] text-slate-500">
+          Phone & exact address unlock after accept
+        </span>
       </div>
-      <p className="mt-3 text-sm leading-5 text-slate-300">{job.description}</p>
-      {job.pricing_mode === "fixed_visit" ? (
-        <button
-          className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
-          disabled={busy || !isVerified}
-          onClick={onAccept}
-          type="button"
-        >
-          {t.acceptAndOpenMap}
-        </button>
-      ) : (
-        <p className="mt-4 rounded-lg border border-amber-200/15 bg-amber-200/[0.05] p-3 text-xs text-amber-100">
-          Bidding jobs are not enabled in this mobile pilot flow.
-        </p>
+
+      <p className="mt-3 text-sm leading-5 text-slate-300">
+        {cleanDescription(job.description)}
+      </p>
+
+      <div className="mt-4 space-y-2.5">
+        <div className="flex gap-2">
+          <button
+            className="flex-1 rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
+            disabled={busy || !isVerified}
+            onClick={() => onAccept()}
+            type="button"
+          >
+            {job.pricing_mode === "bidding"
+              ? language === "ur"
+                ? `قبول کریں (${formatPkr(job.offered_price_pkr)})`
+                : `Accept (${formatPkr(job.offered_price_pkr)})`
+              : t.acceptAndOpenMap}
+          </button>
+          <button
+            className="rounded-xl border border-white/15 px-3.5 py-3 text-xs font-semibold text-slate-200 hover:border-[#00F5D4]/40"
+            onClick={onToggleChat}
+            type="button"
+          >
+            {chatOpen ? "Hide Chat" : "Chat"}
+          </button>
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            className="min-h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0B1325] px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-[#00F5D4]/50"
+            min="0"
+            onChange={(event) => setCounterOffer(event.target.value)}
+            placeholder="Counter-offer PKR (optional)"
+            step="50"
+            type="number"
+            value={counterOffer}
+          />
+          <button
+            className="shrink-0 rounded-xl border border-[#00F5D4]/35 bg-[#00F5D4]/10 px-3.5 py-2 text-xs font-bold text-[#00F5D4] disabled:opacity-40"
+            disabled={busy || !isVerified || !hasCounter}
+            onClick={() => onAccept(parsedCounter)}
+            type="button"
+          >
+            Send Counter-Offer
+          </button>
+        </div>
+      </div>
+
+      {chatOpen && (
+        <div className="mt-3 rounded-xl border border-white/10 bg-[#0B1325] p-3">
+          <p className="mb-2 text-[11px] font-semibold text-amber-200">
+            In-App Chat · Phone numbers are blocked until accepted
+          </p>
+          <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg bg-[#070D1A] p-2.5">
+            {chatMessages.length === 0 ? (
+              <p className="py-2 text-center text-xs text-slate-500">
+                Ask about job details before accepting.
+              </p>
+            ) : (
+              chatMessages.map((msg) => (
+                <div
+                  className={`max-w-[85%] rounded-lg px-2.5 py-1.5 text-xs ${
+                    msg.sender_id === userId
+                      ? "ms-auto bg-[#00F5D4]/15 text-[#dcfffa]"
+                      : "bg-white/[0.06] text-slate-200"
+                  }`}
+                  key={msg.id}
+                >
+                  {msg.content}
+                </div>
+              ))
+            )}
+          </div>
+          <form className="mt-2 flex gap-2" onSubmit={onSendChat}>
+            <input
+              className="min-h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#070D1A] px-2.5 text-xs text-white outline-none placeholder:text-slate-500"
+              onChange={(event) => onChatDraftChange(event.target.value)}
+              placeholder={t.message}
+              value={chatDraft}
+            />
+            <button
+              className="rounded-lg bg-[#00F5D4] px-3 text-xs font-bold text-[#04101C] disabled:opacity-40"
+              disabled={busy || !chatDraft.trim()}
+              type="submit"
+            >
+              {t.send}
+            </button>
+          </form>
+        </div>
       )}
     </article>
+  );
+}
+
+function BookingStepTracker({ status }: { status: string }) {
+  const steps = [
+    { key: "searching", label: "Searching" },
+    { key: "accepted", label: "Accepted" },
+    { key: "arrived", label: "Arrived" },
+    { key: "in_progress", label: "In Progress" },
+    { key: "completed", label: "Done" },
+  ];
+  const normalized = status === "bidding" ? "searching" : status;
+  const activeIndex = steps.findIndex((step) => step.key === normalized);
+  if (activeIndex === -1) return null;
+
+  return (
+    <div className="mt-4 grid grid-cols-5 gap-1.5">
+      {steps.map((step, index) => {
+        const reached = index <= activeIndex;
+        return (
+          <div className="flex flex-col items-center text-center" key={step.key}>
+            <div
+              className={`h-1.5 w-full rounded-full ${
+                reached ? "bg-[#00F5D4]" : "bg-white/10"
+              }`}
+            />
+            <span
+              className={`mt-1.5 text-[10px] font-semibold ${
+                reached ? "text-[#00F5D4]" : "text-slate-500"
+              }`}
+            >
+              {step.label}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CategorySvgIcon({ slug }: { slug: string }) {
+  const s = slug.toLowerCase();
+  if (s.includes("ac") || s.includes("cool") || s.includes("fridge")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (s.includes("electr") || s.includes("solar") || s.includes("ups")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (s.includes("plumb") || s.includes("water") || s.includes("tank")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M12 2.5C12 2.5 6 9.5 6 14a6 6 0 0 0 12 0c0-4.5-6-11.5-6-11.5Z" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (s.includes("paint") || s.includes("whitewash")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <rect height="6" rx="1.5" width="14" x="4" y="3" />
+        <path d="M18 6h2v5l-8 2v8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (s.includes("clean") || s.includes("maid") || s.includes("pest")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3Z" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (s.includes("car") || s.includes("mech") || s.includes("auto") || s.includes("bike")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M5 16l1.5-6h11L19 16M4 16h16v3H4v-3Z" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="7.5" cy="19" r="1.5" />
+        <circle cx="16.5" cy="19" r="1.5" />
+      </svg>
+    );
+  }
+  if (s.includes("brick") || s.includes("sand") || s.includes("cement") || s.includes("construct") || s.includes("mason") || s.includes("material")) {
+    return (
+      <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+        <path d="M3 7h18M3 13h18M3 19h18M9 7v6M15 13v6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

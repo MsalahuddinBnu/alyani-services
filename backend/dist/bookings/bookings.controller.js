@@ -17,6 +17,7 @@ import { BookingsService } from './bookings.service.js';
 import { CreateBidDto } from './dto/create-bid.dto.js';
 import { CreateBookingDto } from './dto/create-booking.dto.js';
 import { ProviderQuoteDto } from './dto/provider-quote.dto.js';
+import { RequestProviderDto } from './dto/request-provider.dto.js';
 import { UpdateBookingStatusDto } from './dto/update-booking-status.dto.js';
 let BookingsController = class BookingsController {
     bookingsService;
@@ -31,6 +32,12 @@ let BookingsController = class BookingsController {
     }
     findMine(user) {
         return this.bookingsService.findMine(user);
+    }
+    requestProvider(user, bookingId, request) {
+        return this.bookingsService.requestProvider(user, bookingId, request.provider_id);
+    }
+    broadcastBooking(user, bookingId) {
+        return this.bookingsService.broadcastBooking(user, bookingId);
     }
     acceptFixedVisit(user, bookingId, body) {
         return this.bookingsService.acceptFixedVisit(user, bookingId, body?.counter_offer_pkr);
@@ -76,6 +83,23 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], BookingsController.prototype, "findMine", null);
+__decorate([
+    Post(':id/request-provider'),
+    __param(0, CurrentUser()),
+    __param(1, Param('id', ParseUUIDPipe)),
+    __param(2, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, RequestProviderDto]),
+    __metadata("design:returntype", void 0)
+], BookingsController.prototype, "requestProvider", null);
+__decorate([
+    Post(':id/broadcast'),
+    __param(0, CurrentUser()),
+    __param(1, Param('id', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], BookingsController.prototype, "broadcastBooking", null);
 __decorate([
     Post(':id/accept'),
     __param(0, CurrentUser()),

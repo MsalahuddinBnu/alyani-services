@@ -19,7 +19,22 @@ export declare class BookingsService {
         id: string;
         pricing_mode: PricingMode;
         status: string;
+        city?: string | null;
+        delivery_mode?: string;
+        target_provider_id?: string | null;
+        booking_details?: Record<string, unknown>;
         created_at: Date;
+    }>;
+    requestProvider(user: AuthenticatedUser, bookingId: string, providerId: string): Promise<{
+        booking_id: string;
+        provider_id: string;
+        status: string;
+        already_requested: boolean;
+    }>;
+    broadcastBooking(user: AuthenticatedUser, bookingId: string): Promise<{
+        booking_id: string;
+        delivery_mode: string;
+        notified_count: number;
     }>;
     findAvailable(user: AuthenticatedUser): Promise<{
         address_text: string;
@@ -33,6 +48,10 @@ export declare class BookingsService {
         category_name: string;
         pricing_mode: PricingMode;
         status: string;
+        city: string | null;
+        delivery_mode: string | null;
+        is_direct_request: boolean;
+        booking_details: Record<string, unknown> | null;
         description: string;
         created_at: Date;
     }[]>;
@@ -47,6 +66,10 @@ export declare class BookingsService {
         id: string;
         customer_id: string;
         provider_id: string | null;
+        target_provider_id: string | null;
+        delivery_mode: string | null;
+        city: string | null;
+        booking_details: Record<string, unknown> | null;
         category_id: number;
         category_name: string;
         pricing_mode: PricingMode;
@@ -86,6 +109,8 @@ export declare class BookingsService {
     }>;
     updateStatus(user: AuthenticatedUser, bookingId: string, nextStatus: AllowedBookingStatus): Promise<any>;
     private getBookingForUpdate;
+    private closePendingProviderRequests;
+    private assertTargetProviderEligible;
     private toMobileBooking;
     private maskAddressToAreaCity;
     private assertProviderEligible;

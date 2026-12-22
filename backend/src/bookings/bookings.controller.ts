@@ -15,6 +15,7 @@ import { BookingsService } from './bookings.service.js';
 import { CreateBidDto } from './dto/create-bid.dto.js';
 import { CreateBookingDto } from './dto/create-booking.dto.js';
 import { ProviderQuoteDto } from './dto/provider-quote.dto.js';
+import { RequestProviderDto } from './dto/request-provider.dto.js';
 import { UpdateBookingStatusDto } from './dto/update-booking-status.dto.js';
 
 @Controller('bookings')
@@ -38,6 +39,27 @@ export class BookingsController {
   @Get('mine')
   findMine(@CurrentUser() user: AuthenticatedUser) {
     return this.bookingsService.findMine(user);
+  }
+
+  @Post(':id/request-provider')
+  requestProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) bookingId: string,
+    @Body() request: RequestProviderDto,
+  ) {
+    return this.bookingsService.requestProvider(
+      user,
+      bookingId,
+      request.provider_id,
+    );
+  }
+
+  @Post(':id/broadcast')
+  broadcastBooking(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.bookingsService.broadcastBooking(user, bookingId);
   }
 
   @Post(':id/accept')

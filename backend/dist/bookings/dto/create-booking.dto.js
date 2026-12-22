@@ -8,7 +8,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Type } from 'class-transformer';
-import { IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength, ValidateIf, } from 'class-validator';
+import { IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateIf, } from 'class-validator';
 export class CreateBookingDto {
     category_id;
     lat;
@@ -16,6 +16,9 @@ export class CreateBookingDto {
     city;
     address_text;
     description;
+    booking_details;
+    delivery_mode;
+    target_provider_id;
     offered_price_pkr;
 }
 __decorate([
@@ -53,11 +56,26 @@ __decorate([
     __metadata("design:type", String)
 ], CreateBookingDto.prototype, "address_text", void 0);
 __decorate([
+    IsOptional(),
     IsString(),
-    MinLength(1),
     MaxLength(5000),
     __metadata("design:type", String)
 ], CreateBookingDto.prototype, "description", void 0);
+__decorate([
+    IsOptional(),
+    IsObject(),
+    __metadata("design:type", Object)
+], CreateBookingDto.prototype, "booking_details", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(['direct', 'broadcast']),
+    __metadata("design:type", String)
+], CreateBookingDto.prototype, "delivery_mode", void 0);
+__decorate([
+    IsOptional(),
+    IsUUID(),
+    __metadata("design:type", String)
+], CreateBookingDto.prototype, "target_provider_id", void 0);
 __decorate([
     Type(() => Number),
     IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 }),

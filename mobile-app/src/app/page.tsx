@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { GoogleLogin } from "@react-oauth/google";
+import { CityPickerTrigger } from "@/components/CityPickerModal";
+import { getCategoryFormKind } from "@/lib/pakistan-cities";
 
 function getApiUrl() {
   const configuredUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
@@ -55,6 +57,10 @@ type Booking = {
   id: string;
   customer_id: string;
   provider_id: string | null;
+  target_provider_id?: string | null;
+  delivery_mode?: string | null;
+  city?: string | null;
+  booking_details?: Record<string, string | number> | null;
   category_id: number;
   category_name: string;
   pricing_mode: "fixed_visit" | "bidding";
@@ -85,6 +91,10 @@ type AvailableJob = {
   category_name: string;
   pricing_mode: "fixed_visit" | "bidding";
   status: string;
+  city?: string | null;
+  delivery_mode?: string | null;
+  is_direct_request?: boolean;
+  booking_details?: Record<string, string | number> | null;
   address_text: string;
   description: string;
   offered_price_pkr: number;
@@ -107,16 +117,6 @@ type BookingBid = {
 };
 
 type LocationStatus = "idle" | "requesting" | "granted" | "blocked";
-
-const PAKISTAN_CITIES = [
-  "Lahore",
-  "Karachi",
-  "Islamabad",
-  "Rawalpindi",
-  "Faisalabad",
-  "Multan",
-  "Peshawar",
-];
 
 type ProviderStatus = {
   is_online: boolean;
@@ -165,7 +165,17 @@ type AppNotification = {
   created_at: string;
 };
 
-type NearbyProvider = { user_id: string };
+type NearbyProvider = {
+  user_id: string;
+  full_name: string;
+  is_verified: boolean;
+  is_online: boolean;
+  city: string | null;
+  rating_avg: number;
+  total_jobs: number;
+  completed_jobs_count: number;
+  distance_km: number | null;
+};
 type User = {
   id: string;
   phone: string | null;
@@ -291,6 +301,7 @@ const text = {
 
 const REFRESH_STORAGE_KEY = "alyani_refresh_token";
 const SOUND_MUTE_KEY = "alyani_sound_muted";
+const CITY_STORAGE_KEY = "alyani_selected_city";
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -742,6 +753,28 @@ export default function Home() {
   const [address, setAddress] = useState("");
   const [description, setDescription] = useState("");
   const [offeredPrice, setOfferedPrice] = useState("500");
+  // Dynamic category form state
+  const [materialQuantity, setMaterialQuantity] = useState("");
+  const [deliveryDate, setDeliveryDate] = useState("");
+  const [additionalInstructions, setAdditionalInstructions] = useState("");
+  const [workDetails, setWorkDetails] = useState("");
+  const [urgency, setUrgency] = useState<"normal" | "urgent">("normal");
+  const [optionalNotes, setOptionalNotes] = useState("");
+  const [eventDetails, setEventDetails] = useState("");
+  const [eventDate, setEventDate] = useState("");
+  const [guestCount, setGuestCount] = useState("");
+  const [tutorSubject, setTutorSubject] = useState("");
+  const [tutorGrade, setTutorGrade] = useState("");
+  const [teachingMode, setTeachingMode] = useState<"home_visit" | "online">("home_visit");
+  const [moveInDate, setMoveInDate] = useState("");
+  const [durationOrCheckout, setDurationOrCheckout] = useState("");
+  const [propertyType, setPropertyType] = useState("");
+  const [guestsCount, setGuestsCount] = useState("1");
+  const [generalDetails, setGeneralDetails] = useState("");
+  const [preferredTime, setPreferredTime] = useState("");
+  const [categoryProviders, setCategoryProviders] = useState<NearbyProvider[]>([]);
+  const [loadingProviders, setLoadingProviders] = useState(false);
+
   const [quotePrice, setQuotePrice] = useState("");
   const [quoteNotes, setQuoteNotes] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -758,7 +791,11 @@ export default function Home() {
     lng: number;
   } | null>(null);
   const [locationStatus, setLocationStatus] = useState<LocationStatus>("idle");
-  const [fallbackCity, setFallbackCity] = useState("Lahore");
+  const [fallbackCity, setFallbackCity] = useState<string>(() => {
+    if (typeof window === "undefined") return "Lahore";
+    return window.localStorage.getItem(CITY_STORAGE_KEY)?.trim() || "Lahore";
+  });
+  const [manualCitySelected, setManualCitySelected] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const t = text[language];
@@ -772,6 +809,9 @@ export default function Home() {
     bookableCategories.find(
       (category) => String(category.id) === selectedCategoryId,
     ) ?? bookableCategories[0];
+  const selectedFormKind = getCategoryFormKind(
+    selectedBookingCategory?.slug ?? "",
+  );
   const isBiddingBooking =
     selectedBookingCategory?.pricing_mode === "bidding";
   const activeBooking =
@@ -930,26 +970,21 @@ export default function Home() {
     if (
       role !== "customer" ||
       !token ||
-      !categories.some(
-        (category) =>
-          category.is_active && category.pricing_mode === "fixed_visit",
-      )
+      !categories.some((category) => category.is_active)
     ) {
       return;
     }
-    if (!deviceLocation && locationStatus !== "blocked") {
+    if (!deviceLocation && locationStatus !== "blocked" && !manualCitySelected) {
       return;
     }
     let cancelled = false;
-    const services = categories.filter(
-      (category) =>
-        category.is_active && category.pricing_mode === "fixed_visit",
-    );
+    const services = categories.filter((category) => category.is_active);
     const loadCounts = async () => {
       try {
-        const locationQuery = deviceLocation
-          ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10`
-          : `city=${encodeURIComponent(fallbackCity)}`;
+        const locationQuery =
+          deviceLocation && !manualCitySelected
+            ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10&city=${encodeURIComponent(fallbackCity)}`
+            : `city=${encodeURIComponent(fallbackCity)}`;
         const results = await Promise.all(
           services.map(async (category) => {
             const providers = await apiRequest<NearbyProvider[]>(
@@ -969,7 +1004,39 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [role, token, categories, deviceLocation, locationStatus, fallbackCity]);
+  }, [role, token, categories, deviceLocation, locationStatus, fallbackCity, manualCitySelected]);
+
+  const selectedBookingCategoryId = selectedBookingCategory?.id;
+  useEffect(() => {
+    if (role !== "customer" || !selectedBookingCategoryId) {
+      setCategoryProviders([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingProviders(true);
+    const locationQuery =
+      deviceLocation && !manualCitySelected
+        ? `lat=${deviceLocation.lat}&lng=${deviceLocation.lng}&radius_km=10&city=${encodeURIComponent(fallbackCity)}`
+        : `city=${encodeURIComponent(fallbackCity)}`;
+    void apiRequest<NearbyProvider[]>(
+      `/providers/nearby?${locationQuery}&category_id=${selectedBookingCategoryId}`,
+    )
+      .then((providers) => {
+        if (!cancelled) setCategoryProviders(providers);
+      })
+      .catch((requestError) => {
+        if (!cancelled) {
+          console.error("Could not load category providers.", requestError);
+          setCategoryProviders([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProviders(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [role, selectedBookingCategoryId, deviceLocation, fallbackCity, manualCitySelected, tab]);
 
   useEffect(() => {
     if (
@@ -1415,16 +1482,18 @@ export default function Home() {
     setError("");
     setNotice("");
     try {
+      const cityToSave = onboardingCity.trim() || fallbackCity;
       await apiRequest("/providers/onboarding", token, {
         method: "POST",
         body: JSON.stringify({
           full_name: onboardingFullName.trim(),
           phone: onboardingPhone.trim(),
-          category_id: Number(onboardingCategoryId),
-          city: onboardingCity.trim(),
+          category_id: Number(selectedOnboardingCategoryId),
+          city: cityToSave,
           cnic_number: onboardingCnicNumber.trim(),
         }),
       });
+      setFallbackCity(cityToSave);
       setUser({
         ...user,
         full_name: onboardingFullName.trim(),
@@ -1506,18 +1575,165 @@ export default function Home() {
     }
   }
 
-  async function createBooking(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function updateCitySelection(nextCity: string) {
+    const cleaned = nextCity.trim();
+    if (!cleaned) return;
+    setFallbackCity(cleaned);
+    setManualCitySelected(true);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(CITY_STORAGE_KEY, cleaned);
+    }
+    if (role === "provider" && token && providerStatus?.is_online) {
+      void apiRequest<ProviderStatus>("/providers/status", token, {
+        method: "PATCH",
+        body: JSON.stringify({ city: cleaned }),
+      })
+        .then((updated) => {
+          setProviderStatus((current) =>
+            current ? { ...current, ...updated } : updated,
+          );
+          void loadAvailableJobs();
+        })
+        .catch((err) => console.error("Could not update provider city.", err));
+    }
+  }
+
+  function buildBookingPayload(): {
+    bookingDetails: Record<string, string | number>;
+    summaryDescription: string;
+  } | null {
+    if (selectedFormKind === "construction") {
+      if (!materialQuantity.trim() || !deliveryDate.trim()) {
+        setError("Enter Material & Quantity and Delivery Date.");
+        return null;
+      }
+      const details: Record<string, string | number> = {
+        material_quantity: materialQuantity.trim(),
+        delivery_date: deliveryDate.trim(),
+        ...(additionalInstructions.trim()
+          ? { additional_instructions: additionalInstructions.trim() }
+          : {}),
+      };
+      const summary = [
+        `Material: ${materialQuantity.trim()}`,
+        `Delivery Date: ${deliveryDate.trim()}`,
+        ...(additionalInstructions.trim()
+          ? [`Notes: ${additionalInstructions.trim()}`]
+          : []),
+      ].join(" · ");
+      return { bookingDetails: details, summaryDescription: summary };
+    }
+
+    if (selectedFormKind === "repair") {
+      if (!workDetails.trim()) {
+        setError("Please describe the work details.");
+        return null;
+      }
+      const details: Record<string, string | number> = {
+        work_details: workDetails.trim(),
+        urgency,
+        ...(optionalNotes.trim() ? { optional_notes: optionalNotes.trim() } : {}),
+      };
+      const summary = [
+        workDetails.trim(),
+        `Urgency: ${urgency === "urgent" ? "Urgent" : "Normal"}`,
+        ...(optionalNotes.trim() ? [`Notes: ${optionalNotes.trim()}`] : []),
+      ].join(" · ");
+      return { bookingDetails: details, summaryDescription: summary };
+    }
+
+    if (selectedFormKind === "events") {
+      const guests = Number(guestCount);
+      if (!eventDetails.trim() || !eventDate.trim() || !Number.isInteger(guests) || guests < 1) {
+        setError("Enter Event Details, Event Date, and a valid Guest Count.");
+        return null;
+      }
+      const details: Record<string, string | number> = {
+        event_details: eventDetails.trim(),
+        event_date: eventDate.trim(),
+        guest_count: guests,
+      };
+      return {
+        bookingDetails: details,
+        summaryDescription: `${eventDetails.trim()} · Date: ${eventDate.trim()} · Guests: ${guests}`,
+      };
+    }
+
+    if (selectedFormKind === "tutor") {
+      if (!tutorSubject.trim() || !tutorGrade.trim()) {
+        setError("Enter Subject and Class/Grade.");
+        return null;
+      }
+      const details: Record<string, string | number> = {
+        subject: tutorSubject.trim(),
+        class_grade: tutorGrade.trim(),
+        teaching_mode: teachingMode,
+      };
+      return {
+        bookingDetails: details,
+        summaryDescription: `Subject: ${tutorSubject.trim()} · Class: ${tutorGrade.trim()} · Mode: ${teachingMode === "online" ? "Online" : "Home Visit"}`,
+      };
+    }
+
+    if (selectedFormKind === "accommodation") {
+      const guests = Number(guestsCount);
+      if (
+        !moveInDate.trim() ||
+        !durationOrCheckout.trim() ||
+        !propertyType.trim() ||
+        !Number.isInteger(guests) ||
+        guests < 1
+      ) {
+        setError("Fill in Check-in Date, Duration, Property Type, and Guests.");
+        return null;
+      }
+      const details: Record<string, string | number> = {
+        move_in_date: moveInDate.trim(),
+        duration_or_checkout: durationOrCheckout.trim(),
+        property_type: propertyType.trim(),
+        guests_count: guests,
+      };
+      return {
+        bookingDetails: details,
+        summaryDescription: `${propertyType.trim()} · Move-in: ${moveInDate.trim()} · Duration: ${durationOrCheckout.trim()} · Occupants: ${guests}`,
+      };
+    }
+
+    const detailsText = generalDetails.trim() || description.trim();
+    const timeText = preferredTime.trim();
+    if (!detailsText || !timeText) {
+      setError("Enter Service Details and Preferred Time.");
+      return null;
+    }
+    return {
+      bookingDetails: {
+        service_details: detailsText,
+        preferred_time: timeText,
+      },
+      summaryDescription: `${detailsText} · Preferred Time: ${timeText}`,
+    };
+  }
+
+  async function submitBookingRequest(targetProvider?: NearbyProvider) {
     if (!token) return;
     const categoryId = Number(selectedCategoryId || selectedBookingCategory?.id);
     if (!bookableCategories.some((category) => category.id === categoryId)) {
       setError("Choose an active service category.");
       return;
     }
+    if (address.trim().length < 3) {
+      setError("Enter a valid address or area (at least 3 characters).");
+      return;
+    }
+    const built = buildBookingPayload();
+    if (!built) return;
+
     setBusy(true);
     setError("");
     try {
-      const location = deviceLocation ?? (await requestLocation());
+      const location = manualCitySelected
+        ? null
+        : deviceLocation ?? (await requestLocation());
       const booking = await apiRequest<{ id: string }>(
         "/bookings",
         token,
@@ -1528,23 +1744,69 @@ export default function Home() {
             ...(location ? { lat: location.lat, lng: location.lng } : {}),
             city: fallbackCity,
             address_text: address.trim(),
-            description: description.trim(),
-            offered_price_pkr: Number(offeredPrice),
+            description: built.summaryDescription,
+            booking_details: built.bookingDetails,
+            delivery_mode: targetProvider ? "direct" : "broadcast",
+            offered_price_pkr: Number(offeredPrice || 0),
           }),
         },
       );
+      if (targetProvider) {
+        await apiRequest(`/bookings/${booking.id}/request-provider`, token, {
+          method: "POST",
+          body: JSON.stringify({ provider_id: targetProvider.user_id }),
+        });
+      }
       setSelectedBookingId(booking.id);
       setTab("active");
       setDescription("");
+      setMaterialQuantity("");
+      setAdditionalInstructions("");
+      setWorkDetails("");
+      setOptionalNotes("");
+      setEventDetails("");
+      setTutorSubject("");
+      setTutorGrade("");
+      setGeneralDetails("");
       setNotice(
-        location
-          ? "Booking request sent."
-          : `Booking request sent using ${fallbackCity} city matching.`,
+        targetProvider
+          ? `Direct request sent to ${targetProvider.full_name}!`
+          : `Broadcast sent to verified ${selectedBookingCategory?.name_en ?? "service"} pros in ${fallbackCity}.`,
       );
       setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
     } catch (requestError) {
       setError(
         requestError instanceof Error ? requestError.message : "Could not create booking.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createBooking(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitBookingRequest();
+  }
+
+  async function broadcastExistingBooking() {
+    if (!token || !activeBooking) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiRequest<{ notified_count: number }>(
+        `/bookings/${activeBooking.id}/broadcast`,
+        token,
+        { method: "POST" },
+      );
+      setNotice(
+        `Broadcast sent to ${result.notified_count} online ${activeBooking.category_name} pros.`,
+      );
+      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not broadcast booking.",
       );
     } finally {
       setBusy(false);
@@ -2203,15 +2465,10 @@ export default function Home() {
                 ))}
               </select>
             </Field>
-            <Field label="City">
-              <input
-                autoComplete="address-level2"
-                className={inputClass}
-                maxLength={100}
-                minLength={2}
-                onChange={(event) => setOnboardingCity(event.target.value)}
-                required
-                value={onboardingCity}
+            <Field label="City / Tehsil">
+              <CityPickerTrigger
+                city={onboardingCity || fallbackCity}
+                onSelect={(chosen) => setOnboardingCity(chosen)}
               />
             </Field>
             <Field label="13-digit CNIC number">
@@ -2308,9 +2565,11 @@ export default function Home() {
             </p>
             <h1 className="mt-1 text-lg font-bold">{user.full_name}</h1>
           </div>
-          <span className="rounded-full border border-[#00F5D4]/20 bg-[#00F5D4]/[0.07] px-3 py-1 text-xs text-[#00F5D4]">
-            Pakistan
-          </span>
+          <CityPickerTrigger
+            city={fallbackCity}
+            compact
+            onSelect={updateCitySelection}
+          />
         </div>
 
         {error && <Notice kind="error">{error}</Notice>}
@@ -2337,38 +2596,21 @@ export default function Home() {
               </div>
               <button
                 className="shrink-0 rounded-xl bg-[#00F5D4] px-4 py-2.5 text-xs font-bold text-[#04101C]"
-                onClick={() =>
-                  void requestLocation({ syncProvider: role === "provider" })
-                }
+                onClick={() => {
+                  setManualCitySelected(false);
+                  void requestLocation({ syncProvider: role === "provider" });
+                }}
                 type="button"
               >
                 {t.enableLocation}
               </button>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-amber-300/15 pt-3">
-              <span className="text-xs font-semibold text-amber-100/90">
-                {t.cityFallbackLabel}:
-              </span>
-              <select
-                className="rounded-lg border border-amber-300/25 bg-[#060D1A] px-2.5 py-1.5 text-xs font-semibold text-white outline-none"
-                onChange={(event) => {
-                  const nextCity = event.target.value;
-                  setFallbackCity(nextCity);
-                  if (role === "provider" && token && providerStatus?.is_online) {
-                    void apiRequest<ProviderStatus>("/providers/status", token, {
-                      method: "PATCH",
-                      body: JSON.stringify({ city: nextCity }),
-                    }).then(() => void loadAvailableJobs());
-                  }
-                }}
-                value={fallbackCity}
-              >
-                {PAKISTAN_CITIES.map((cityName) => (
-                  <option key={cityName} value={cityName}>
-                    {cityName}
-                  </option>
-                ))}
-              </select>
+            <div className="mt-3 border-t border-amber-300/15 pt-3">
+              <CityPickerTrigger
+                city={fallbackCity}
+                label={t.cityFallbackLabel}
+                onSelect={updateCitySelection}
+              />
             </div>
           </div>
         )}
@@ -2435,12 +2677,11 @@ export default function Home() {
                             ? "بولی"
                             : "Bidding"}
                     </span>
-                    {category.is_active &&
-                      category.pricing_mode === "fixed_visit" && (
-                        <span className="mt-1 rounded-full bg-white/[0.05] px-2 py-0.5 text-[9px] text-slate-400">
-                          {nearbyCounts[category.id] ?? 0} nearby
-                        </span>
-                      )}
+                    {category.is_active && (
+                      <span className="mt-1 rounded-full bg-white/[0.05] px-2 py-0.5 text-[9px] text-slate-400">
+                        {nearbyCounts[category.id] ?? 0} nearby
+                      </span>
+                    )}
                   </button>
                 ))}
                 {homeCategories.length === 0 && (
@@ -2454,100 +2695,462 @@ export default function Home() {
         )}
 
         {role === "customer" && tab === "new" && (
-          <section className="rounded-2xl border border-white/[0.08] bg-[#0A1424] p-5">
-            <SectionHeading eyebrow="New request" title={t.book} />
-            <form className="mt-5 space-y-4" onSubmit={createBooking}>
-              <Field label={t.selectService}>
-                <select
-                  className={inputClass}
-                  onChange={(event) => {
-                    const categoryId = event.target.value;
-                    const category = categories.find(
-                      (item) => String(item.id) === categoryId,
-                    );
-                    setSelectedCategoryId(categoryId);
-                    setOfferedPrice(
-                      category?.pricing_mode === "bidding" ? "" : "500",
-                    );
-                  }}
-                  required
-                  value={
-                    selectedCategoryId ||
-                    String(bookableCategories[0]?.id ?? "")
+          <section className="space-y-4">
+            <div className="rounded-2xl border border-[#00F5D4]/20 bg-[#0D1930] p-5">
+              <div className="flex items-start justify-between gap-3">
+                <SectionHeading eyebrow="New request" title={t.book} />
+                <CityPickerTrigger
+                  city={fallbackCity}
+                  compact
+                  onSelect={updateCitySelection}
+                />
+              </div>
+
+              <button
+                className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] shadow-lg shadow-[#00F5D4]/15 transition hover:bg-[#54ffe7] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={busy || categories.length === 0}
+                onClick={() => void submitBookingRequest()}
+                type="button"
+              >
+                {busy
+                  ? "Sending..."
+                  : `Broadcast to All Nearby ${selectedBookingCategory ? categoryName(selectedBookingCategory, language) : ""} Pros`}
+              </button>
+
+              <form className="mt-5 space-y-4" onSubmit={createBooking}>
+                <Field label={t.selectService}>
+                  <select
+                    className={inputClass}
+                    onChange={(event) => {
+                      const categoryId = event.target.value;
+                      const category = categories.find(
+                        (item) => String(item.id) === categoryId,
+                      );
+                      setSelectedCategoryId(categoryId);
+                      setOfferedPrice(
+                        category?.pricing_mode === "bidding" ? "" : "500",
+                      );
+                    }}
+                    required
+                    value={
+                      selectedCategoryId ||
+                      String(bookableCategories[0]?.id ?? "")
+                    }
+                  >
+                    {bookableCategories.length === 0 && (
+                      <option value="" disabled>
+                        No active services
+                      </option>
+                    )}
+                    {categories.map((category) => (
+                      <option
+                        disabled={!category.is_active}
+                        key={category.id}
+                        value={category.id}
+                      >
+                        {categoryName(category, language)} ·{" "}
+                        {category.pricing_mode === "fixed_visit"
+                          ? formatPkr(category.base_visit_fee_pkr)
+                          : language === "ur"
+                            ? "بولی کی بنیاد پر"
+                            : "Bidding"}
+                        {!category.is_active ? " · Not currently active" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+
+                {selectedFormKind === "construction" && (
+                  <>
+                    <Field label="Material & Quantity">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setMaterialQuantity(event.target.value)}
+                        placeholder="e.g. 1,000 bricks, 50 cement bags"
+                        required
+                        value={materialQuantity}
+                      />
+                    </Field>
+                    <Field label="Delivery Address">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`Street, Area, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                    <Field label="Delivery Date">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setDeliveryDate(event.target.value)}
+                        required
+                        type="date"
+                        value={deliveryDate}
+                      />
+                    </Field>
+                    <Field label="Additional Instructions (Optional)">
+                      <textarea
+                        className={`${inputClass} min-h-20 resize-y`}
+                        onChange={(event) =>
+                          setAdditionalInstructions(event.target.value)
+                        }
+                        placeholder="Floor, unloading access, preferred cement brand..."
+                        value={additionalInstructions}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {selectedFormKind === "repair" && (
+                  <>
+                    <Field label="Work Details">
+                      <textarea
+                        className={`${inputClass} min-h-24 resize-y`}
+                        onChange={(event) => setWorkDetails(event.target.value)}
+                        placeholder="Describe the repair or installation needed..."
+                        required
+                        value={workDetails}
+                      />
+                    </Field>
+                    <Field label="Service Address">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`House / Street, Area, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                    <Field label="Urgency">
+                      <div className="grid grid-cols-2 gap-2">
+                        {(["normal", "urgent"] as const).map((level) => (
+                          <button
+                            className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                              urgency === level
+                                ? "border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]"
+                                : "border-white/10 bg-[#070D1A] text-slate-400"
+                            }`}
+                            key={level}
+                            onClick={() => setUrgency(level)}
+                            type="button"
+                          >
+                            {level === "normal" ? "Normal" : "Urgent (ASAP)"}
+                          </button>
+                        ))}
+                      </div>
+                    </Field>
+                    <Field label="Optional Notes">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setOptionalNotes(event.target.value)}
+                        placeholder="Gate instructions, landmark, timing..."
+                        value={optionalNotes}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {selectedFormKind === "events" && (
+                  <>
+                    <Field label="Event Details">
+                      <textarea
+                        className={`${inputClass} min-h-24 resize-y`}
+                        onChange={(event) => setEventDetails(event.target.value)}
+                        placeholder="Mehndi, Walima, Corporate dinner, menu or setup details..."
+                        required
+                        value={eventDetails}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Event Date">
+                        <input
+                          className={inputClass}
+                          onChange={(event) => setEventDate(event.target.value)}
+                          required
+                          type="date"
+                          value={eventDate}
+                        />
+                      </Field>
+                      <Field label="Guest Count">
+                        <input
+                          className={inputClass}
+                          min="1"
+                          onChange={(event) => setGuestCount(event.target.value)}
+                          placeholder="e.g. 150"
+                          required
+                          type="number"
+                          value={guestCount}
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Venue Address">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`Marquee / Venue, Area, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {selectedFormKind === "tutor" && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Subject">
+                        <input
+                          className={inputClass}
+                          onChange={(event) => setTutorSubject(event.target.value)}
+                          placeholder="e.g. Quran, Maths, Physics"
+                          required
+                          value={tutorSubject}
+                        />
+                      </Field>
+                      <Field label="Class / Grade">
+                        <input
+                          className={inputClass}
+                          onChange={(event) => setTutorGrade(event.target.value)}
+                          placeholder="e.g. Grade 9, O-Level, Nazra"
+                          required
+                          value={tutorGrade}
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Teaching Mode">
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            { id: "home_visit", label: "Home Visit" },
+                            { id: "online", label: "Online" },
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                              teachingMode === mode.id
+                                ? "border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]"
+                                : "border-white/10 bg-[#070D1A] text-slate-400"
+                            }`}
+                            key={mode.id}
+                            onClick={() => setTeachingMode(mode.id)}
+                            type="button"
+                          >
+                            {mode.label}
+                          </button>
+                        ))}
+                      </div>
+                    </Field>
+                    <Field label="Location / Area">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`Sector / Town, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {selectedFormKind === "accommodation" && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Check-in / Move-in Date">
+                        <input
+                          className={inputClass}
+                          onChange={(event) => setMoveInDate(event.target.value)}
+                          required
+                          type="date"
+                          value={moveInDate}
+                        />
+                      </Field>
+                      <Field label="Duration / Check-out Date">
+                        <input
+                          className={inputClass}
+                          onChange={(event) =>
+                            setDurationOrCheckout(event.target.value)
+                          }
+                          placeholder="e.g. 6 months or 2027-01-15"
+                          required
+                          value={durationOrCheckout}
+                        />
+                      </Field>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Room / Property Type">
+                        <input
+                          className={inputClass}
+                          onChange={(event) => setPropertyType(event.target.value)}
+                          placeholder="e.g. Single room, 5 Marla portion"
+                          required
+                          value={propertyType}
+                        />
+                      </Field>
+                      <Field label="Guests / Family Members">
+                        <input
+                          className={inputClass}
+                          min="1"
+                          onChange={(event) => setGuestsCount(event.target.value)}
+                          required
+                          type="number"
+                          value={guestsCount}
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Location / Area">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`Block / Area, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                {selectedFormKind === "general" && (
+                  <>
+                    <Field label="Service Details">
+                      <textarea
+                        className={`${inputClass} min-h-24 resize-y`}
+                        onChange={(event) => setGeneralDetails(event.target.value)}
+                        placeholder="Describe what you need..."
+                        required
+                        value={generalDetails}
+                      />
+                    </Field>
+                    <Field label="Location / Area">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setAddress(event.target.value)}
+                        placeholder={`Area / Street, ${fallbackCity}`}
+                        required
+                        value={address}
+                      />
+                    </Field>
+                    <Field label="Preferred Time">
+                      <input
+                        className={inputClass}
+                        onChange={(event) => setPreferredTime(event.target.value)}
+                        placeholder="e.g. Today 4:00 PM or Tomorrow morning"
+                        required
+                        value={preferredTime}
+                      />
+                    </Field>
+                  </>
+                )}
+
+                <Field
+                  label={
+                    isBiddingBooking ||
+                    selectedFormKind === "events" ||
+                    selectedFormKind === "general"
+                      ? t.expectedBudget
+                      : "Initial offer (PKR)"
                   }
                 >
-                  {bookableCategories.length === 0 && (
-                    <option value="" disabled>
-                      No active services
-                    </option>
-                  )}
-                  {categories.map((category) => (
-                    <option
-                      disabled={!category.is_active}
-                      key={category.id}
-                      value={category.id}
-                    >
-                      {categoryName(category, language)} ·{" "}
-                      {category.pricing_mode === "fixed_visit"
-                        ? formatPkr(category.base_visit_fee_pkr)
-                        : language === "ur"
-                          ? "بولی کی بنیاد پر"
-                          : "Bidding"}
-                      {!category.is_active ? " · Not currently active" : ""}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label={isBiddingBooking ? t.deliveryDetails : t.address}>
-                <input
-                  className={inputClass}
-                  onChange={(event) => setAddress(event.target.value)}
-                  required
-                  placeholder={
-                    language === "ur"
-                      ? "گھر / گلی، علاقہ، شہر"
-                      : "House / Street, Area, City"
-                  }
-                  value={address}
+                  <input
+                    className={inputClass}
+                    min="0"
+                    onChange={(event) => setOfferedPrice(event.target.value)}
+                    required
+                    step="1"
+                    type="number"
+                    value={offeredPrice}
+                  />
+                </Field>
+                <p className="text-xs leading-5 text-slate-400">
+                  {isBiddingBooking ? t.biddingHint : t.fixedVisitHint}
+                </p>
+                <PrimaryButton disabled={busy || categories.length === 0} type="submit">
+                  {busy ? "Sending..." : t.submit}
+                </PrimaryButton>
+              </form>
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#0D1930] p-5">
+              <div className="flex items-center justify-between gap-3">
+                <SectionHeading
+                  eyebrow={fallbackCity}
+                  title={`Verified ${selectedBookingCategory ? categoryName(selectedBookingCategory, language) : ""} Pros`}
                 />
-              </Field>
-              <Field label={isBiddingBooking ? t.materialQuantity : t.details}>
-                <textarea
-                  className={`${inputClass} min-h-28 resize-y`}
-                  onChange={(event) => setDescription(event.target.value)}
-                  placeholder={
-                    isBiddingBooking
-                      ? language === "ur"
-                        ? "مثلاً 1,000 اینٹیں، سیمنٹ کی 50 بوریاں"
-                        : "e.g. 1,000 bricks, 50 cement bags"
-                      : language === "ur"
-                        ? "پرووائیڈر کو بتائیں کہ کیا کام درکار ہے..."
-                        : "Tell the provider what needs to be done..."
-                  }
-                  required
-                  value={description}
-                />
-              </Field>
-              <Field label={isBiddingBooking ? t.expectedBudget : "Initial offer (PKR)"}>
-                <input
-                  className={inputClass}
-                  min="0"
-                  onChange={(event) => setOfferedPrice(event.target.value)}
-                  required
-                  step="1"
-                  type="number"
-                  value={offeredPrice}
-                />
-              </Field>
-              <p className="text-xs leading-5 text-slate-500">
-                {isBiddingBooking ? t.biddingHint : t.fixedVisitHint}
-                {!isBiddingBooking &&
-                  " Enter 0 if you need a quote after the provider inspects the job."}
+                <span className="rounded-full bg-[#00F5D4]/15 px-2.5 py-1 text-xs font-bold text-[#00F5D4]">
+                  {categoryProviders.length} found
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                CNIC-verified professionals matched by GPS radius or city. Phone numbers unlock only after acceptance.
               </p>
-              <PrimaryButton disabled={busy || categories.length === 0} type="submit">
-                {busy ? "Sending..." : t.submit}
-              </PrimaryButton>
-            </form>
+
+              {loadingProviders ? (
+                <p className="mt-4 text-xs text-slate-400">
+                  Searching verified providers...
+                </p>
+              ) : categoryProviders.length === 0 ? (
+                <div className="mt-4 rounded-xl border border-white/10 bg-[#070D1A]/70 p-4 text-center">
+                  <p className="text-sm font-semibold text-slate-200">
+                    No verified providers listed in {fallbackCity} yet
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    You can still broadcast your request so newly online pros in {fallbackCity} receive it.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {categoryProviders.map((provider) => (
+                    <article
+                      className="rounded-2xl border border-white/10 bg-[#142541]/70 p-4"
+                      key={provider.user_id}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-white">
+                              {provider.full_name}
+                            </h3>
+                            {provider.is_verified && (
+                              <span className="rounded-full border border-[#00F5D4]/30 bg-[#00F5D4]/10 px-2 py-0.5 text-[10px] font-bold text-[#00F5D4]">
+                                CNIC Verified
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                            <span>★ {provider.rating_avg.toFixed(1)}</span>
+                            <span>
+                              {provider.completed_jobs_count} completed jobs
+                            </span>
+                            <span className="text-[#00F5D4]">
+                              {provider.distance_km !== null
+                                ? `${provider.distance_km.toFixed(1)} km away`
+                                : provider.city || fallbackCity}
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                            provider.is_online
+                              ? "bg-[#00F5D4]/15 text-[#00F5D4]"
+                              : "bg-white/10 text-slate-400"
+                          }`}
+                        >
+                          {provider.is_online ? "Online" : "Offline"}
+                        </span>
+                      </div>
+                      <button
+                        className="mt-3 w-full rounded-xl border border-[#00F5D4]/40 bg-[#00F5D4]/10 px-3 py-2.5 text-xs font-bold text-[#00F5D4] transition hover:bg-[#00F5D4] hover:text-[#04101C] disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => void submitBookingRequest(provider)}
+                        type="button"
+                      >
+                        Request This Provider
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -2562,6 +3165,7 @@ export default function Home() {
             messageDraft={messageDraft}
             onAcceptBid={acceptCustomerBid}
             onApproveQuote={approveQuote}
+            onBroadcastBooking={broadcastExistingBooking}
             onCancelBooking={cancelActiveBooking}
             onChoose={(id) => setSelectedBookingId(id)}
             onDraftChange={setMessageDraft}
@@ -2927,6 +3531,7 @@ function ActiveBookingView({
   messageDraft,
   onAcceptBid,
   onApproveQuote,
+  onBroadcastBooking,
   onCancelBooking,
   onChoose,
   onDraftChange,
@@ -2951,6 +3556,7 @@ function ActiveBookingView({
   messageDraft: string;
   onAcceptBid?: (bidId: string) => void;
   onApproveQuote?: () => void;
+  onBroadcastBooking?: () => void;
   onCancelBooking?: () => void;
   onChoose: (id: string) => void;
   onDraftChange: (value: string) => void;
@@ -3013,6 +3619,19 @@ function ActiveBookingView({
             <p className="mt-4 text-sm leading-6 text-slate-300">
               {cleanDescription(activeBooking.description)}
             </p>
+            {role === "customer" &&
+              activeBooking.delivery_mode === "direct" &&
+              ["searching", "bidding"].includes(activeBooking.status) &&
+              !activeBooking.provider_id && (
+                <button
+                  className="mt-3 w-full rounded-xl border border-[#00F5D4]/35 bg-[#00F5D4]/10 px-4 py-2.5 text-xs font-bold text-[#00F5D4] hover:bg-[#00F5D4] hover:text-[#04101C] disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => onBroadcastBooking?.()}
+                  type="button"
+                >
+                  Broadcast to All Nearby {activeBooking.category_name} Pros
+                </button>
+              )}
             <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-[#060D1A]/75 p-3 text-sm">
               <div>
                 <p className="text-xs text-slate-500">
@@ -3563,8 +4182,13 @@ function ProviderJobCard({
         <span className="rounded-full bg-[#00F5D4]/10 px-2.5 py-0.5 font-semibold text-[#00F5D4]">
           {job.distance_km !== null
             ? `${job.distance_km.toFixed(1)} km away`
-            : `City: ${fallbackCity}`}
+            : `City: ${job.city || fallbackCity}`}
         </span>
+        {job.is_direct_request && (
+          <span className="rounded-full border border-[#00F5D4]/35 bg-[#00F5D4]/15 px-2.5 py-0.5 font-bold text-[#00F5D4]">
+            Direct Request
+          </span>
+        )}
         <span className="rounded-full bg-white/[0.05] px-2.5 py-0.5 text-slate-400">
           {job.pricing_mode === "bidding" ? "Bidding" : "Fixed Visit"}
         </span>

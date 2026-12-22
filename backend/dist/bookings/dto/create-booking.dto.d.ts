@@ -4,6 +4,9 @@ export declare class CreateBookingDto {
     lng?: number | null;
     city?: string;
     address_text: string;
-    description: string;
+    description?: string;
+    booking_details?: Record<string, unknown>;
+    delivery_mode?: 'direct' | 'broadcast';
+    target_provider_id?: string;
     offered_price_pkr: number;
 }

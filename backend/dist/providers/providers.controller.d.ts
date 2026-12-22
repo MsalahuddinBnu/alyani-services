@@ -33,10 +33,14 @@ export declare class ProvidersController {
         category_ids: number[];
     }>;
     findNearby(query: NearbyProvidersDto): Promise<{
-        rating_avg: number;
-        distance_km: number | null;
         user_id: string;
         full_name: string;
+        is_verified: boolean;
+        is_online: boolean;
+        city: string | null;
+        rating_avg: number;
         total_jobs: number;
+        completed_jobs_count: number;
+        distance_km: number | null;
     }[]>;
 }

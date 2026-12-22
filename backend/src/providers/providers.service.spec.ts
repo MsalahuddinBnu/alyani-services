@@ -105,4 +105,105 @@ describe('ProvidersService', () => {
     ).rejects.toThrow(BadRequestException);
     expect(database.transaction).not.toHaveBeenCalled();
   });
+
+  it('discovers verified providers by GPS radius and exposes status without phone/address', async () => {
+    const database = {
+      query: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            user_id: 'prov-1',
+            full_name: 'Ustad Tariq',
+            is_verified: true,
+            is_online: true,
+            city: 'Dera Ghazi Khan',
+            rating_avg: '4.85',
+            total_jobs: 12,
+            completed_jobs_count: 14,
+            distance_km: 3.4,
+          },
+          {
+            user_id: 'prov-2',
+            full_name: 'Bilal Electric',
+            is_verified: true,
+            is_online: false,
+            city: 'Dera Ghazi Khan',
+            rating_avg: '4.50',
+            total_jobs: 2,
+            completed_jobs_count: 2,
+            distance_km: 6.1,
+          },
+        ],
+      }),
+    };
+    const service = new ProvidersService(
+      database as never as DatabaseService,
+      { notifyAdmins: vi.fn() } as never as NotificationsService,
+    );
+
+    const results = await service.findNearby({
+      lat: 30.0489,
+      lng: 70.6455,
+      city: 'Dera Ghazi Khan',
+      category_id: 1,
+      radius_km: 10,
+    });
+
+    expect(results).toHaveLength(2);
+    expect(results[0]).toEqual({
+      user_id: 'prov-1',
+      full_name: 'Ustad Tariq',
+      is_verified: true,
+      is_online: true,
+      city: 'Dera Ghazi Khan',
+      rating_avg: 4.85,
+      total_jobs: 14,
+      completed_jobs_count: 14,
+      distance_km: 3.4,
+    });
+    expect(results[0]).not.toHaveProperty('phone');
+    expect(results[1]?.is_online).toBe(false);
+  });
+
+  it('falls back to city discovery for verified providers when GPS coordinates are unavailable', async () => {
+    const database = {
+      query: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            user_id: 'prov-jampur',
+            full_name: 'Jampur Solar Tech',
+            is_verified: true,
+            is_online: true,
+            city: 'Jampur',
+            rating_avg: '5.00',
+            total_jobs: 5,
+            completed_jobs_count: 5,
+            distance_km: null,
+          },
+        ],
+      }),
+    };
+    const service = new ProvidersService(
+      database as never as DatabaseService,
+      { notifyAdmins: vi.fn() } as never as NotificationsService,
+    );
+
+    const results = await service.findNearby({
+      city: 'Jampur',
+      category_id: 6,
+    });
+
+    expect(results).toEqual([
+      {
+        user_id: 'prov-jampur',
+        full_name: 'Jampur Solar Tech',
+        is_verified: true,
+        is_online: true,
+        city: 'Jampur',
+        rating_avg: 5,
+        total_jobs: 5,
+        completed_jobs_count: 5,
+        distance_km: null,
+      },
+    ]);
+  });
 });

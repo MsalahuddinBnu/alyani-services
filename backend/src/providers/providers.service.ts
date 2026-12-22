@@ -47,8 +47,12 @@ interface ProviderUserRow extends QueryResultRow {
 interface NearbyProviderRow extends QueryResultRow {
   user_id: string;
   full_name: string;
+  is_verified: boolean;
+  is_online: boolean;
+  city: string | null;
   rating_avg: string;
   total_jobs: number;
+  completed_jobs_count: number;
   distance_km: number | null;
 }
 
@@ -346,7 +350,7 @@ export class ProvidersService {
 
   async findNearby(query: NearbyProvidersDto) {
     const hasCoords = query.lat != null && query.lng != null;
-    const city = query.city?.trim();
+    const city = query.city?.trim() || null;
     if (!hasCoords && !city) {
       return [];
     }
@@ -356,35 +360,70 @@ export class ProvidersService {
       const result = await this.database.query<NearbyProviderRow>(
         `SELECT pp.user_id,
                 u.full_name,
+                pp.is_verified,
+                pp.is_online,
+                pp.city,
                 pp.rating_avg,
                 pp.total_jobs,
-                ST_Distance(
-                  pp.current_location,
-                  ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
-                ) / 1000 AS distance_km
+                GREATEST(
+                  pp.total_jobs,
+                  (
+                    SELECT COUNT(*)::int
+                    FROM public.bookings AS b
+                    WHERE b.provider_id = pp.user_id
+                      AND b.status = 'completed'
+                  )
+                ) AS completed_jobs_count,
+                CASE
+                  WHEN pp.current_location IS NOT NULL THEN
+                    ST_Distance(
+                      pp.current_location,
+                      ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
+                    ) / 1000
+                  ELSE NULL
+                END AS distance_km
          FROM public.provider_profiles AS pp
          JOIN public.users AS u ON u.id = pp.user_id
          JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
          JOIN public.service_categories AS sc ON sc.id = ps.category_id
-         WHERE pp.is_online = TRUE
-           AND pp.is_verified = TRUE
+         WHERE pp.is_verified = TRUE
            AND pp.is_locked = FALSE
            AND u.is_active = TRUE
            AND sc.is_active = TRUE
            AND ps.category_id = $3
-           AND pp.current_location IS NOT NULL
-           AND ST_DWithin(
-             pp.current_location,
-             ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
-             $4 * 1000
+           AND (
+             (
+               pp.current_location IS NOT NULL
+               AND ST_DWithin(
+                 pp.current_location,
+                 ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
+                 $4 * 1000
+               )
+             )
+             OR (
+               $5::varchar IS NOT NULL
+               AND pp.city IS NOT NULL
+               AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5))
+             )
            )
-         ORDER BY distance_km ASC, pp.rating_avg DESC`,
-        [query.lat, query.lng, query.category_id, radiusKm],
+         ORDER BY pp.is_online DESC,
+                  distance_km ASC NULLS LAST,
+                  pp.rating_avg DESC,
+                  completed_jobs_count DESC`,
+        [query.lat, query.lng, query.category_id, radiusKm, city],
       );
 
       return result.rows.map((provider) => ({
-        ...provider,
+        user_id: provider.user_id,
+        full_name: provider.full_name,
+        is_verified: Boolean(provider.is_verified),
+        is_online: Boolean(provider.is_online),
+        city: provider.city ?? null,
         rating_avg: Number(provider.rating_avg),
+        total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+        completed_jobs_count: Number(
+          provider.completed_jobs_count ?? provider.total_jobs ?? 0,
+        ),
         distance_km:
           provider.distance_km === null ? null : Number(provider.distance_km),
       }));
@@ -393,28 +432,47 @@ export class ProvidersService {
     const result = await this.database.query<NearbyProviderRow>(
       `SELECT pp.user_id,
               u.full_name,
+              pp.is_verified,
+              pp.is_online,
+              pp.city,
               pp.rating_avg,
               pp.total_jobs,
+              GREATEST(
+                pp.total_jobs,
+                (
+                  SELECT COUNT(*)::int
+                  FROM public.bookings AS b
+                  WHERE b.provider_id = pp.user_id
+                    AND b.status = 'completed'
+                )
+              ) AS completed_jobs_count,
               NULL::double precision AS distance_km
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
        JOIN public.service_categories AS sc ON sc.id = ps.category_id
-       WHERE pp.is_online = TRUE
-         AND pp.is_verified = TRUE
+       WHERE pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
          AND sc.is_active = TRUE
          AND ps.category_id = $1
          AND pp.city IS NOT NULL
          AND LOWER(TRIM(pp.city)) = LOWER(TRIM($2))
-       ORDER BY pp.rating_avg DESC`,
+       ORDER BY pp.is_online DESC, pp.rating_avg DESC, completed_jobs_count DESC`,
       [query.category_id, city],
     );
 
     return result.rows.map((provider) => ({
-      ...provider,
+      user_id: provider.user_id,
+      full_name: provider.full_name,
+      is_verified: Boolean(provider.is_verified),
+      is_online: Boolean(provider.is_online),
+      city: provider.city ?? null,
       rating_avg: Number(provider.rating_avg),
+      total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+      completed_jobs_count: Number(
+        provider.completed_jobs_count ?? provider.total_jobs ?? 0,
+      ),
       distance_km: null,
     }));
   }

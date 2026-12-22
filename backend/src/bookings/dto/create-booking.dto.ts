@@ -1,9 +1,12 @@
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -41,10 +44,22 @@ export class CreateBookingDto {
   @MaxLength(500)
   address_text!: string;
 
+  @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(5000)
-  description!: string;
+  description?: string;
+
+  @IsOptional()
+  @IsObject()
+  booking_details?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsIn(['direct', 'broadcast'])
+  delivery_mode?: 'direct' | 'broadcast';
+
+  @IsOptional()
+  @IsUUID()
+  target_provider_id?: string;
 
   @Type(() => Number)
   @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 })

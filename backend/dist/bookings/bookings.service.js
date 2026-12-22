@@ -7,11 +7,12 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, } from '@nestjs/common';
 import { AuthRole } from '../auth/auth.types.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
+import { validateAndFormatBookingDetails } from './booking-details.validator.js';
 import { AllowedBookingStatus } from './bookings.types.js';
 let BookingsService = class BookingsService {
     database;
@@ -24,23 +25,42 @@ let BookingsService = class BookingsService {
     }
     async create(user, request) {
         this.assertRole(user, AuthRole.Customer);
-        const categoryResult = await this.database.query(`SELECT id, name_en, name_ur, pricing_mode, base_visit_fee_pkr
+        const categoryResult = await this.database.query(`SELECT id, slug, name_en, name_ur, pricing_mode, base_visit_fee_pkr
        FROM public.service_categories
        WHERE id = $1 AND is_active = TRUE`, [request.category_id]);
         const category = categoryResult.rows[0];
         if (!category) {
             throw new NotFoundException('Active service category was not found.');
         }
+        let sanitizedDetails = {};
+        let formattedSummary = '';
+        if (request.booking_details) {
+            const validated = validateAndFormatBookingDetails(category.slug ?? '', request.booking_details);
+            sanitizedDetails = validated.sanitizedDetails;
+            formattedSummary = validated.summaryDescription;
+        }
+        const descriptionText = request.description?.trim() || formattedSummary;
+        if (!descriptionText) {
+            throw new BadRequestException('Job details or description are required.');
+        }
         const rawAddress = request.address_text.trim();
-        const city = request.city?.trim();
+        const city = request.city?.trim() || null;
         const addressText = city && !rawAddress.toLowerCase().includes(city.toLowerCase())
             ? `${rawAddress}, ${city}`
             : rawAddress;
         const hasCoordinates = request.lat != null && request.lng != null;
+        const deliveryMode = request.target_provider_id || request.delivery_mode === 'direct'
+            ? 'direct'
+            : 'broadcast';
+        const targetProviderId = request.target_provider_id ?? null;
+        if (targetProviderId) {
+            await this.assertTargetProviderEligible({ query: this.database.query.bind(this.database) }, targetProviderId, category.id, hasCoordinates ? request.lat : null, hasCoordinates ? request.lng : null, city, addressText);
+        }
         const status = category.pricing_mode === 'bidding' ? 'bidding' : 'searching';
         const result = await this.database.query(`INSERT INTO public.bookings (
          customer_id, category_id, pricing_mode, status, pickup_location,
-         address_text, description, offered_price_pkr, agreed_price_pkr
+         address_text, description, offered_price_pkr, agreed_price_pkr,
+         city, target_provider_id, delivery_mode, broadcasted_at, booking_details
        )
        VALUES (
          $1, $2, $3, $4,
@@ -50,10 +70,14 @@ let BookingsService = class BookingsService {
            THEN ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography
            ELSE NULL
          END,
-         $7, $8, $9, NULL
+         $7, $8, $9, NULL,
+         $10, $11, $12,
+         CASE WHEN $12 = 'broadcast' THEN NOW() ELSE NULL END,
+         $13::jsonb
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
-                 agreed_price_pkr, created_at`, [
+                 agreed_price_pkr, city, delivery_mode, target_provider_id,
+                 booking_details, created_at`, [
             user.id,
             category.id,
             category.pricing_mode,
@@ -61,19 +85,197 @@ let BookingsService = class BookingsService {
             hasCoordinates ? request.lat : null,
             hasCoordinates ? request.lng : null,
             addressText,
-            request.description.trim(),
+            descriptionText,
             request.offered_price_pkr,
+            city,
+            targetProviderId,
+            deliveryMode,
+            JSON.stringify(sanitizedDetails),
         ]);
         const booking = result.rows[0];
         if (!booking) {
             throw new Error('Booking insert returned no row.');
         }
-        try {
-            const eligibleProviders = await this.database.query(`SELECT DISTINCT pp.user_id
+        const areaCity = this.maskAddressToAreaCity(addressText);
+        const categoryLabelEn = category.name_en ?? 'Service';
+        const categoryLabelUr = category.name_ur ?? 'سروس';
+        if (targetProviderId) {
+            try {
+                await this.database.query(`INSERT INTO public.booking_provider_requests (
+             booking_id, provider_id, request_type, status
+           )
+           VALUES ($1, $2, 'direct', 'pending')
+           ON CONFLICT (booking_id, provider_id) DO NOTHING`, [booking.id, targetProviderId]);
+                await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, targetProviderId, {
+                    title_en: 'Direct Service Request',
+                    title_ur: 'براہِ راست سروس کی درخواست',
+                    body_en: `${categoryLabelEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
+                    body_ur: `${areaCity} میں ${categoryLabelUr} · PKR ${Number(booking.offered_price_pkr)}`,
+                    event_key: `direct-request:${booking.id}:${targetProviderId}`,
+                    booking_id: booking.id,
+                });
+            }
+            catch {
+            }
+        }
+        else if (deliveryMode === 'broadcast') {
+            try {
+                const eligibleProviders = await this.database.query(`SELECT DISTINCT pp.user_id
+           FROM public.provider_profiles AS pp
+           JOIN public.users AS u ON u.id = pp.user_id
+           JOIN public.provider_services AS ps
+             ON ps.provider_id = pp.user_id AND ps.category_id = $1
+           WHERE pp.is_online = TRUE
+             AND pp.is_verified = TRUE
+             AND pp.is_locked = FALSE
+             AND u.is_active = TRUE
+             AND (
+               (
+                 $2::double precision IS NOT NULL
+                 AND $3::double precision IS NOT NULL
+                 AND pp.current_location IS NOT NULL
+                 AND ST_DWithin(
+                   pp.current_location,
+                   ST_SetSRID(ST_MakePoint($3, $2), 4326)::geography,
+                   10000
+                 )
+               )
+               OR (
+                 pp.city IS NOT NULL
+                 AND TRIM(pp.city) <> ''
+                 AND (
+                   ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+                   OR $4::text ILIKE '%' || TRIM(pp.city) || '%'
+                 )
+               )
+             )`, [
+                    category.id,
+                    hasCoordinates ? request.lat : null,
+                    hasCoordinates ? request.lng : null,
+                    addressText,
+                    city,
+                ]);
+                for (const providerRow of eligibleProviders?.rows ?? []) {
+                    await this.database.query(`INSERT INTO public.booking_provider_requests (
+               booking_id, provider_id, request_type, status
+             )
+             VALUES ($1, $2, 'broadcast', 'pending')
+             ON CONFLICT (booking_id, provider_id) DO NOTHING`, [booking.id, providerRow.user_id]);
+                    await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, providerRow.user_id, {
+                        title_en: 'New Service Request Available',
+                        title_ur: 'نئی سروس کی درخواست دستیاب ہے',
+                        body_en: `${categoryLabelEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
+                        body_ur: `${areaCity} میں ${categoryLabelUr} · PKR ${Number(booking.offered_price_pkr)}`,
+                        event_key: `broadcast:${booking.id}:${providerRow.user_id}`,
+                        booking_id: booking.id,
+                    });
+                }
+            }
+            catch {
+            }
+        }
+        return {
+            ...booking,
+            offered_price_pkr: Number(booking.offered_price_pkr),
+            agreed_price_pkr: null,
+            base_visit_fee_pkr: Number(category.base_visit_fee_pkr),
+        };
+    }
+    async requestProvider(user, bookingId, providerId) {
+        this.assertRole(user, AuthRole.Customer);
+        return this.database.transaction(async (client) => {
+            const booking = await this.getBookingForUpdate(client, bookingId);
+            if (booking.customer_id !== user.id) {
+                throw new ForbiddenException('You cannot request a provider for another customer’s booking.');
+            }
+            if (!['searching', 'bidding'].includes(booking.status) ||
+                booking.provider_id !== null) {
+                throw new ConflictException('This booking is no longer open.');
+            }
+            const locResult = await client.query(`SELECT ST_Y(b.pickup_location::geometry) AS lat,
+                ST_X(b.pickup_location::geometry) AS lng,
+                sc.name_en AS category_name_en,
+                sc.name_ur AS category_name_ur
+         FROM public.bookings AS b
+         JOIN public.service_categories AS sc ON sc.id = b.category_id
+         WHERE b.id = $1`, [booking.id]);
+            const loc = locResult.rows[0];
+            await this.assertTargetProviderEligible(client, providerId, booking.category_id, loc?.lat ?? null, loc?.lng ?? null, booking.city ?? null, booking.address_text ?? '');
+            const existingRequest = await client.query(`SELECT provider_id, request_type, status
+         FROM public.booking_provider_requests
+         WHERE booking_id = $1 AND provider_id = $2`, [booking.id, providerId]);
+            if (existingRequest.rows[0] &&
+                existingRequest.rows[0].request_type === 'direct' &&
+                existingRequest.rows[0].status === 'pending' &&
+                booking.target_provider_id === providerId) {
+                return {
+                    booking_id: booking.id,
+                    provider_id: providerId,
+                    status: 'pending',
+                    already_requested: true,
+                };
+            }
+            await client.query(`UPDATE public.bookings
+         SET target_provider_id = $2,
+             delivery_mode = 'direct'
+         WHERE id = $1`, [booking.id, providerId]);
+            await client.query(`INSERT INTO public.booking_provider_requests (
+           booking_id, provider_id, request_type, status
+         )
+         VALUES ($1, $2, 'direct', 'pending')
+         ON CONFLICT (booking_id, provider_id) DO UPDATE
+           SET request_type = 'direct',
+               status = 'pending'`, [booking.id, providerId]);
+            const areaCity = this.maskAddressToAreaCity(booking.address_text ?? '');
+            const catEn = loc?.category_name_en ?? 'Service';
+            const catUr = loc?.category_name_ur ?? 'سروس';
+            await this.notifications.notifyUser(client, providerId, {
+                title_en: 'Direct Service Request',
+                title_ur: 'براہِ راست سروس کی درخواست',
+                body_en: `${catEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
+                body_ur: `${areaCity} میں ${catUr} · PKR ${Number(booking.offered_price_pkr)}`,
+                event_key: `direct-request:${booking.id}:${providerId}`,
+                booking_id: booking.id,
+            });
+            return {
+                booking_id: booking.id,
+                provider_id: providerId,
+                status: 'pending',
+                already_requested: false,
+            };
+        });
+    }
+    async broadcastBooking(user, bookingId) {
+        this.assertRole(user, AuthRole.Customer);
+        return this.database.transaction(async (client) => {
+            const booking = await this.getBookingForUpdate(client, bookingId);
+            if (booking.customer_id !== user.id) {
+                throw new ForbiddenException('You cannot broadcast another customer’s booking.');
+            }
+            if (!['searching', 'bidding'].includes(booking.status) ||
+                booking.provider_id !== null) {
+                throw new ConflictException('This booking is no longer open.');
+            }
+            const metaResult = await client.query(`SELECT ST_Y(b.pickup_location::geometry) AS lat,
+                ST_X(b.pickup_location::geometry) AS lng,
+                sc.name_en AS category_name_en,
+                sc.name_ur AS category_name_ur
+         FROM public.bookings AS b
+         JOIN public.service_categories AS sc ON sc.id = b.category_id
+         WHERE b.id = $1`, [booking.id]);
+            const meta = metaResult.rows[0];
+            await client.query(`UPDATE public.bookings
+         SET target_provider_id = NULL,
+             delivery_mode = 'broadcast',
+             broadcasted_at = COALESCE(broadcasted_at, NOW())
+         WHERE id = $1`, [booking.id]);
+            const eligibleProviders = await client.query(`SELECT DISTINCT pp.user_id
          FROM public.provider_profiles AS pp
          JOIN public.users AS u ON u.id = pp.user_id
          JOIN public.provider_services AS ps
            ON ps.provider_id = pp.user_id AND ps.category_id = $1
+         JOIN public.service_categories AS sc
+           ON sc.id = ps.category_id AND sc.is_active = TRUE
          WHERE pp.is_online = TRUE
            AND pp.is_verified = TRUE
            AND pp.is_locked = FALSE
@@ -92,36 +294,47 @@ let BookingsService = class BookingsService {
              OR (
                pp.city IS NOT NULL
                AND TRIM(pp.city) <> ''
-               AND $4::text ILIKE '%' || TRIM(pp.city) || '%'
+               AND (
+                 ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+                 OR $4::text ILIKE '%' || TRIM(pp.city) || '%'
+               )
              )
            )`, [
-                category.id,
-                hasCoordinates ? request.lat : null,
-                hasCoordinates ? request.lng : null,
-                addressText,
+                booking.category_id,
+                meta?.lat ?? null,
+                meta?.lng ?? null,
+                booking.address_text ?? '',
+                booking.city ?? null,
             ]);
-            const areaCity = this.maskAddressToAreaCity(addressText);
-            const categoryLabelEn = category.name_en ?? 'Service';
-            const categoryLabelUr = category.name_ur ?? 'سروس';
-            for (const providerRow of eligibleProviders?.rows ?? []) {
-                await this.notifications.notifyUser({ query: this.database.query.bind(this.database) }, providerRow.user_id, {
-                    title_en: 'New Service Request Available',
-                    title_ur: 'نئی سروس کی درخواست دستیاب ہے',
-                    body_en: `${categoryLabelEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
-                    body_ur: `${areaCity} میں ${categoryLabelUr} · PKR ${Number(booking.offered_price_pkr)}`,
-                    event_key: `new-booking:${booking.id}:${providerRow.user_id}`,
-                    booking_id: booking.id,
-                });
+            const areaCity = this.maskAddressToAreaCity(booking.address_text ?? '');
+            const catEn = meta?.category_name_en ?? 'Service';
+            const catUr = meta?.category_name_ur ?? 'سروس';
+            let notifiedCount = 0;
+            for (const providerRow of eligibleProviders.rows) {
+                const insertedReq = await client.query(`INSERT INTO public.booking_provider_requests (
+             booking_id, provider_id, request_type, status
+           )
+           VALUES ($1, $2, 'broadcast', 'pending')
+           ON CONFLICT (booking_id, provider_id) DO NOTHING
+           RETURNING provider_id`, [booking.id, providerRow.user_id]);
+                if (insertedReq.rows[0]) {
+                    notifiedCount += 1;
+                    await this.notifications.notifyUser(client, providerRow.user_id, {
+                        title_en: 'New Service Request Available',
+                        title_ur: 'نئی سروس کی درخواست دستیاب ہے',
+                        body_en: `${catEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
+                        body_ur: `${areaCity} میں ${catUr} · PKR ${Number(booking.offered_price_pkr)}`,
+                        event_key: `broadcast:${booking.id}:${providerRow.user_id}`,
+                        booking_id: booking.id,
+                    });
+                }
             }
-        }
-        catch {
-        }
-        return {
-            ...booking,
-            offered_price_pkr: Number(booking.offered_price_pkr),
-            agreed_price_pkr: null,
-            base_visit_fee_pkr: Number(category.base_visit_fee_pkr),
-        };
+            return {
+                booking_id: booking.id,
+                delivery_mode: 'broadcast',
+                notified_count: notifiedCount,
+            };
+        });
     }
     async findAvailable(user) {
         this.assertRole(user, AuthRole.Provider);
@@ -142,6 +355,9 @@ let BookingsService = class BookingsService {
         }
         const result = await this.database.query(`SELECT b.id, b.category_id, category.slug AS category_slug,
               category.name_en AS category_name, b.pricing_mode, b.status,
+              b.city, b.delivery_mode,
+              (b.target_provider_id = $1) AS is_direct_request,
+              b.booking_details,
               b.address_text, b.description, b.offered_price_pkr,
               ST_Y(b.pickup_location::geometry) AS lat,
               ST_X(b.pickup_location::geometry) AS lng,
@@ -160,10 +376,22 @@ let BookingsService = class BookingsService {
        JOIN public.service_categories AS category
          ON category.id = b.category_id AND category.is_active = TRUE
        WHERE b.status IN ('searching', 'bidding')
+         AND b.provider_id IS NULL
          AND pp.is_online = TRUE
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
+         AND (
+           b.delivery_mode = 'broadcast'
+           OR b.target_provider_id = $1
+           OR EXISTS (
+             SELECT 1
+             FROM public.booking_provider_requests AS r
+             WHERE r.booking_id = b.id
+               AND r.provider_id = $1
+               AND r.status = 'pending'
+           )
+         )
          AND (
            (
              pp.current_location IS NOT NULL
@@ -173,10 +401,15 @@ let BookingsService = class BookingsService {
            OR (
              pp.city IS NOT NULL
              AND TRIM(pp.city) <> ''
-             AND b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+             AND (
+               (b.city IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM(b.city)))
+               OR b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+             )
            )
          )
-       ORDER BY distance_km ASC NULLS LAST, b.created_at DESC`, [user.id]);
+       ORDER BY (b.target_provider_id = $1) DESC,
+                distance_km ASC NULLS LAST,
+                b.created_at DESC`, [user.id]);
         return result.rows.map((booking) => ({
             ...booking,
             address_text: this.maskAddressToAreaCity(booking.address_text),
@@ -190,7 +423,8 @@ let BookingsService = class BookingsService {
         if (user.role !== AuthRole.Customer && user.role !== AuthRole.Provider) {
             throw new ForbiddenException('Only customers and providers can view their bookings.');
         }
-        const result = await this.database.query(`SELECT b.id, b.customer_id, b.provider_id, b.category_id,
+        const result = await this.database.query(`SELECT b.id, b.customer_id, b.provider_id, b.target_provider_id,
+              b.delivery_mode, b.city, b.booking_details, b.category_id,
               category.name_en AS category_name, b.pricing_mode, b.status,
               ST_Y(b.pickup_location::geometry) AS pickup_lat,
               ST_X(b.pickup_location::geometry) AS pickup_lng,
@@ -220,8 +454,15 @@ let BookingsService = class BookingsService {
         this.assertRole(user, AuthRole.Provider);
         return this.database.transaction(async (client) => {
             const booking = await this.getBookingForUpdate(client, bookingId);
-            if (booking.pricing_mode !== 'fixed_visit' || booking.status !== 'searching') {
+            if (booking.pricing_mode !== 'fixed_visit' ||
+                booking.status !== 'searching' ||
+                booking.provider_id !== null) {
                 throw new ConflictException('This fixed-visit booking is no longer open.');
+            }
+            if (booking.target_provider_id &&
+                booking.target_provider_id !== user.id &&
+                booking.delivery_mode === 'direct') {
+                throw new ForbiddenException('This booking was requested directly from another provider.');
             }
             await this.assertProviderEligible(client, user.id, booking.category_id, booking.id);
             const hasCounterOffer = typeof counterOfferPkr === 'number' &&
@@ -233,10 +474,12 @@ let BookingsService = class BookingsService {
              quoted_price_pkr = CASE WHEN $3::numeric IS NOT NULL THEN $3::numeric ELSE quoted_price_pkr END,
              quote_approved = CASE WHEN $3::numeric IS NOT NULL THEN FALSE ELSE quote_approved END
          WHERE id = $1
+           AND provider_id IS NULL
+           AND status = 'searching'
          RETURNING id, provider_id, status, agreed_price_pkr, quoted_price_pkr`, [booking.id, user.id, hasCounterOffer ? counterOfferPkr : null]);
             const accepted = result.rows[0];
             if (!accepted) {
-                throw new Error('Booking acceptance returned no row.');
+                throw new ConflictException('This fixed-visit booking is no longer open.');
             }
             await this.walletService.recordAcceptedBooking(client, {
                 id: booking.id,
@@ -252,6 +495,7 @@ let BookingsService = class BookingsService {
                 event_key: `booking-accepted:${booking.id}`,
                 booking_id: booking.id,
             });
+            await this.closePendingProviderRequests(client, booking.id, user.id);
             return accepted;
         });
     }
@@ -406,7 +650,7 @@ let BookingsService = class BookingsService {
             await this.assertProviderEligible(client, bid.provider_id, booking.category_id, booking.id);
             await client.query(`UPDATE public.bookings
          SET provider_id = $2, agreed_price_pkr = $3, status = 'accepted'
-         WHERE id = $1`, [booking.id, bid.provider_id, bid.offered_price_pkr]);
+         WHERE id = $1 AND provider_id IS NULL AND status = 'bidding'`, [booking.id, bid.provider_id, bid.offered_price_pkr]);
             await client.query(`UPDATE public.booking_bids
          SET status = CASE WHEN id = $2 THEN 'accepted' ELSE 'rejected' END
          WHERE booking_id = $1 AND status = 'pending'`, [booking.id, bid.id]);
@@ -424,6 +668,7 @@ let BookingsService = class BookingsService {
                 event_key: `bid-accepted:${booking.id}:${bid.provider_id}`,
                 booking_id: booking.id,
             });
+            await this.closePendingProviderRequests(client, booking.id, bid.provider_id);
             return {
                 booking_id: booking.id,
                 provider_id: bid.provider_id,
@@ -480,6 +725,10 @@ let BookingsService = class BookingsService {
                     ...completedBooking,
                     category_id: booking.category_id,
                 });
+                await client.query(`UPDATE public.provider_profiles
+           SET total_jobs = total_jobs + 1,
+               updated_at = NOW()
+           WHERE user_id = $1`, [completedBooking.provider_id]);
             }
             if (nextStatus === AllowedBookingStatus.Cancelled &&
                 user.role === AuthRole.Provider &&
@@ -521,7 +770,8 @@ let BookingsService = class BookingsService {
         });
     }
     async getBookingForUpdate(client, bookingId) {
-        const result = await client.query(`SELECT id, customer_id, provider_id, category_id, pricing_mode,
+        const result = await client.query(`SELECT id, customer_id, provider_id, target_provider_id, delivery_mode,
+              broadcasted_at, city, address_text, category_id, pricing_mode,
               offered_price_pkr,
               status, agreed_price_pkr, quoted_price_pkr, quote_approved
        FROM public.bookings
@@ -532,6 +782,65 @@ let BookingsService = class BookingsService {
             throw new NotFoundException('Booking was not found.');
         }
         return booking;
+    }
+    async closePendingProviderRequests(client, bookingId, acceptedProviderId) {
+        const closedResult = await client.query(`UPDATE public.booking_provider_requests
+       SET status = CASE
+             WHEN provider_id = $2 THEN 'accepted'
+             ELSE 'closed'
+           END,
+           responded_at = NOW()
+       WHERE booking_id = $1 AND status = 'pending'
+       RETURNING provider_id`, [bookingId, acceptedProviderId]);
+        const otherProviders = (closedResult?.rows ?? [])
+            .map((row) => row.provider_id)
+            .filter((providerId) => providerId !== acceptedProviderId);
+        for (const otherProviderId of otherProviders) {
+            await this.notifications.notifyUser(client, otherProviderId, {
+                title_en: 'Job Already Assigned',
+                title_ur: 'کام کسی اور کو مل گیا',
+                body_en: 'Another provider accepted this customer request.',
+                body_ur: 'ایک اور پرووائیڈر نے یہ درخواست قبول کر لی ہے۔',
+                event_key: `booking-closed:${bookingId}:${otherProviderId}`,
+                booking_id: bookingId,
+            });
+        }
+    }
+    async assertTargetProviderEligible(client, providerId, categoryId, lat, lng, city, addressText) {
+        const result = await client.query(`SELECT pp.user_id
+       FROM public.provider_profiles AS pp
+       JOIN public.users AS u ON u.id = pp.user_id
+       JOIN public.provider_services AS ps
+         ON ps.provider_id = pp.user_id AND ps.category_id = $2
+       JOIN public.service_categories AS category
+         ON category.id = ps.category_id AND category.is_active = TRUE
+       WHERE pp.user_id = $1
+         AND pp.is_verified = TRUE
+         AND pp.is_locked = FALSE
+         AND u.is_active = TRUE
+         AND (
+           (
+             $3::double precision IS NOT NULL
+             AND $4::double precision IS NOT NULL
+             AND pp.current_location IS NOT NULL
+             AND ST_DWithin(
+               pp.current_location,
+               ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography,
+               10000
+             )
+           )
+           OR (
+             pp.city IS NOT NULL
+             AND TRIM(pp.city) <> ''
+             AND (
+               ($5::varchar IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5)))
+               OR $6::text ILIKE '%' || TRIM(pp.city) || '%'
+             )
+           )
+         )`, [providerId, categoryId, lat, lng, city, addressText]);
+        if (!result.rows[0]) {
+            throw new ForbiddenException('Selected provider must be CNIC verified, active, unlocked, and cover this service and city/radius.');
+        }
     }
     toMobileBooking(booking, role) {
         const isUnacceptedProviderView = role === AuthRole.Provider &&
@@ -590,7 +899,10 @@ let BookingsService = class BookingsService {
            OR (
              pp.city IS NOT NULL
              AND TRIM(pp.city) <> ''
-             AND b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+             AND (
+               (b.city IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM(b.city)))
+               OR b.address_text ILIKE '%' || TRIM(pp.city) || '%'
+             )
            )
          )
        FOR UPDATE OF pp`, [providerId, categoryId, bookingId]);

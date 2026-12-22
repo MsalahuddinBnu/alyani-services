@@ -1,3 +1,4 @@
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { AuthRole } from '../auth/auth.types.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -76,6 +77,7 @@ describe('BookingsService acceptance commission', () => {
         .mockResolvedValueOnce({ rows: [bid] })
         .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
         .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] }),
     };
     const database = {
@@ -94,7 +96,7 @@ describe('BookingsService acceptance commission', () => {
       bid.id,
     );
 
-    expect(client.query).toHaveBeenCalledTimes(5);
+    expect(client.query).toHaveBeenCalledTimes(6);
   });
 
   it('creates a booking with city fallback when GPS coordinates are unavailable', async () => {
@@ -152,6 +154,10 @@ describe('BookingsService acceptance commission', () => {
         'Johar Town Block H, Lahore',
         'AC not cooling',
         500,
+        'Lahore',
+        null,
+        'broadcast',
+        '{}',
       ],
     );
   });
@@ -286,5 +292,275 @@ describe('BookingsService acceptance commission', () => {
     );
     expect(notifications.notifyUser).toHaveBeenCalledOnce();
     expect(notifications.notifyAdmins).toHaveBeenCalledOnce();
+  });
+
+  it('sends an idempotent direct provider request without broadcasting to unrelated pros', async () => {
+    const customer = { id: 'customer-id', phone: null, role: AuthRole.Customer };
+    const targetProviderId = '11111111-1111-4111-8111-111111111111';
+    const bookingRow = {
+      id: 'booking-direct-1',
+      customer_id: customer.id,
+      provider_id: null,
+      target_provider_id: null,
+      delivery_mode: 'direct',
+      broadcasted_at: null,
+      city: 'Dera Ghazi Khan',
+      address_text: 'Block C, Dera Ghazi Khan',
+      category_id: 1,
+      pricing_mode: 'fixed_visit',
+      status: 'searching',
+      offered_price_pkr: '500.00',
+      agreed_price_pkr: null,
+      quoted_price_pkr: null,
+      quote_approved: false,
+    };
+
+    const firstClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [bookingRow] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              lat: null,
+              lng: null,
+              category_name_en: 'Electrician',
+              category_name_ur: 'الیکٹریشن',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [{ user_id: targetProviderId }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const notifications = {
+      notifyUser: vi.fn().mockResolvedValue(undefined),
+      notifyAdmins: vi.fn(),
+    };
+    const service = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(firstClient as never),
+      } as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const res1 = await service.requestProvider(
+      customer,
+      bookingRow.id,
+      targetProviderId,
+    );
+    expect(res1).toEqual({
+      booking_id: bookingRow.id,
+      provider_id: targetProviderId,
+      status: 'pending',
+      already_requested: false,
+    });
+    expect(notifications.notifyUser).toHaveBeenCalledTimes(1);
+
+    // Repeated call with existing pending direct request is idempotent
+    const secondClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ ...bookingRow, target_provider_id: targetProviderId }],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              lat: null,
+              lng: null,
+              category_name_en: 'Electrician',
+              category_name_ur: 'الیکٹریشن',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [{ user_id: targetProviderId }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              provider_id: targetProviderId,
+              request_type: 'direct',
+              status: 'pending',
+            },
+          ],
+        }),
+    };
+    const service2 = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(secondClient as never),
+      } as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+    const res2 = await service2.requestProvider(
+      customer,
+      bookingRow.id,
+      targetProviderId,
+    );
+    expect(res2.already_requested).toBe(true);
+    expect(notifications.notifyUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('broadcasts ONLY to eligible online providers in exact category & city/radius and is idempotent', async () => {
+    const customer = { id: 'customer-id', phone: null, role: AuthRole.Customer };
+    const bookingRow = {
+      id: 'booking-bcast-1',
+      customer_id: customer.id,
+      provider_id: null,
+      target_provider_id: null,
+      delivery_mode: 'direct',
+      broadcasted_at: null,
+      city: 'Multan',
+      address_text: 'Cantt, Multan',
+      category_id: 2,
+      pricing_mode: 'fixed_visit',
+      status: 'searching',
+      offered_price_pkr: '500.00',
+      agreed_price_pkr: null,
+      quoted_price_pkr: null,
+      quote_approved: false,
+    };
+
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [bookingRow] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              lat: null,
+              lng: null,
+              category_name_en: 'Plumber',
+              category_name_ur: 'پلمبر',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{ user_id: 'p-1' }, { user_id: 'p-2' }],
+        })
+        .mockResolvedValueOnce({ rows: [{ provider_id: 'p-1' }] })
+        .mockResolvedValueOnce({ rows: [] }), // p-2 already notified earlier
+    };
+    const notifications = {
+      notifyUser: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(client as never),
+      } as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const res = await service.broadcastBooking(customer, bookingRow.id);
+    expect(res).toEqual({
+      booking_id: bookingRow.id,
+      delivery_mode: 'broadcast',
+      notified_count: 1,
+    });
+    expect(notifications.notifyUser).toHaveBeenCalledTimes(1);
+    expect(notifications.notifyUser).toHaveBeenCalledWith(
+      client,
+      'p-1',
+      expect.objectContaining({
+        event_key: `broadcast:${bookingRow.id}:p-1`,
+      }),
+    );
+  });
+
+  it('prevents concurrent double-acceptance and notifies remaining providers when assigned', async () => {
+    const openBooking = {
+      id: 'booking-race',
+      customer_id: 'customer-id',
+      provider_id: null,
+      target_provider_id: null,
+      delivery_mode: 'broadcast',
+      category_id: 7,
+      pricing_mode: 'fixed_visit',
+      status: 'searching',
+      offered_price_pkr: '500.00',
+      agreed_price_pkr: null,
+      quoted_price_pkr: null,
+      quote_approved: false,
+    };
+
+    // Case 1: Second provider hits locked booking already claimed by provider 1
+    const alreadyTakenClient = {
+      query: vi.fn().mockResolvedValueOnce({
+        rows: [{ ...openBooking, provider_id: 'winner-id', status: 'accepted' }],
+      }),
+    };
+    const raceService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(alreadyTakenClient as never),
+      } as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+    await expect(
+      raceService.acceptFixedVisit(provider, openBooking.id),
+    ).rejects.toThrow(ConflictException);
+
+    // Case 2: Booking targeted directly to another provider blocks acceptance
+    const otherTargetClient = {
+      query: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            ...openBooking,
+            target_provider_id: 'other-provider',
+            delivery_mode: 'direct',
+          },
+        ],
+      }),
+    };
+    const directGuardService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(otherTargetClient as never),
+      } as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+    await expect(
+      directGuardService.acceptFixedVisit(provider, openBooking.id),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Case 3: Winner accepts and closes remaining pending requests with notifications
+    const winnerClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [openBooking] })
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({
+          rows: [{ id: openBooking.id, provider_id: provider.id, status: 'accepted' }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ provider_id: provider.id }, { provider_id: 'loser-provider' }],
+        }),
+    };
+    const notifications = { notifyUser: vi.fn().mockResolvedValue(undefined) };
+    const winnerService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(winnerClient as never),
+      } as never as DatabaseService,
+      notifications as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn().mockResolvedValue(undefined) } as never as WalletService,
+    );
+    await winnerService.acceptFixedVisit(provider, openBooking.id);
+    expect(notifications.notifyUser).toHaveBeenCalledWith(
+      winnerClient,
+      'loser-provider',
+      expect.objectContaining({
+        event_key: `booking-closed:${openBooking.id}:loser-provider`,
+      }),
+    );
   });
 });

@@ -9,7 +9,9 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { GoogleSignInDto } from './dto/google-sign-in.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RequestOtpDto } from './dto/request-otp.dto.js';
+import { RequestEmailOtpDto } from './dto/request-email-otp.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { VerifyEmailOtpDto } from './dto/verify-email-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 export declare class AuthController {
     private readonly authService;
@@ -22,7 +24,10 @@ export declare class AuthController {
         user: import("./auth.service.js").UserProfile;
         provider_onboarding_complete: boolean;
     }>;
-    register(request: EmailRegisterDto, req: Request, res: Response): Promise<AuthResponse>;
+    register(request: EmailRegisterDto, req: Request): Promise<{
+        success: true;
+        message: string;
+    }>;
     login(request: EmailLoginDto, req: Request, res: Response): Promise<AuthResponse>;
     forgotPassword(request: ForgotPasswordDto, req: Request): Promise<{
         success: true;
@@ -36,6 +41,11 @@ export declare class AuthController {
     verifyEmail(token: string): Promise<{
         success: boolean;
     }>;
+    requestEmailOtp(request: RequestEmailOtpDto, req: Request): Promise<{
+        success: true;
+        message: string;
+    }>;
+    verifyEmailOtp(request: VerifyEmailOtpDto, req: Request, res: Response): Promise<AuthResponse>;
     refresh(body: RefreshTokenDto, req: Request, res: Response): Promise<AuthResponse>;
     logout(body: RefreshTokenDto, req: Request, res: Response): Promise<{
         success: true;

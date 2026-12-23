@@ -9,14 +9,14 @@ import { AuthModule } from '../auth/auth.module.js';
 import { DatabaseModule } from '../database/database.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { KycController } from './kyc.controller.js';
-import { MessagesController } from './messages.controller.js';
+import { ChatReceiptsController, MessagesController, } from './messages.controller.js';
 import { SocialService } from './social.service.js';
 let ChatAndKycModule = class ChatAndKycModule {
 };
 ChatAndKycModule = __decorate([
     Module({
         imports: [AuthModule, DatabaseModule, NotificationsModule],
-        controllers: [MessagesController, KycController],
+        controllers: [MessagesController, ChatReceiptsController, KycController],
         providers: [SocialService],
     })
 ], ChatAndKycModule);

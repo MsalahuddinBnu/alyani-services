@@ -199,4 +199,64 @@ describe('AdminService commission controls', () => {
       ['provider-id', null, null, 0, false, true],
     );
   });
+
+  it('deletes bookings transactionally with audit snapshot and blocks when wallet_ledger exists', async () => {
+    const blockedClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ id: 'booking-1', booking_snapshot: { status: 'accepted' } }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{ id: 'ledger-1' }],
+        }),
+    };
+    const blockedService = new AdminService(
+      {
+        transaction: (work: (client: never) => Promise<unknown>) =>
+          work(blockedClient as never),
+      } as never as DatabaseService,
+      {} as NotificationsService,
+      {} as WalletService,
+    );
+
+    await expect(
+      blockedService.deleteBookings(['booking-1'], 'admin-1'),
+    ).rejects.toThrow(ConflictException);
+
+    const deleteClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'booking-2',
+              booking_snapshot: { id: 'booking-2', status: 'cancelled' },
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValue({ rows: [] }),
+    };
+    const deleteService = new AdminService(
+      {
+        transaction: (work: (client: never) => Promise<unknown>) =>
+          work(deleteClient as never),
+      } as never as DatabaseService,
+      {} as NotificationsService,
+      {} as WalletService,
+    );
+
+    await expect(
+      deleteService.deleteBookings(['booking-2'], 'admin-1'),
+    ).resolves.toEqual({ success: true, deleted_count: 1 });
+    expect(deleteClient.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO public.admin_booking_deletion_audit'),
+      ['booking-2', 'admin-1', '{"id":"booking-2","status":"cancelled"}'],
+    );
+    expect(deleteClient.query).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM public.bookings WHERE id = $1'),
+      ['booking-2'],
+    );
+  });
 });

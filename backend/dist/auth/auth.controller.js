@@ -20,7 +20,9 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { GoogleSignInDto } from './dto/google-sign-in.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RequestOtpDto } from './dto/request-otp.dto.js';
+import { RequestEmailOtpDto } from './dto/request-email-otp.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { VerifyEmailOtpDto } from './dto/verify-email-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { ACCESS_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE, parseCookieValue, } from './jwt.strategy.js';
@@ -35,10 +37,8 @@ let AuthController = class AuthController {
     getSession(user) {
         return this.authService.getSession(user.id);
     }
-    async register(request, req, res) {
-        const auth = await this.authService.registerWithEmail(request, req.headers['user-agent'], req.ip);
-        this.setAuthCookies(req, res, auth);
-        return auth;
+    async register(request, req) {
+        return this.authService.registerWithEmail(request, req.ip);
     }
     async login(request, req, res) {
         const auth = await this.authService.loginWithEmail(request, req.headers['user-agent'], req.ip);
@@ -53,6 +53,14 @@ let AuthController = class AuthController {
     }
     verifyEmail(token) {
         return this.authService.verifyEmail(token ?? '');
+    }
+    requestEmailOtp(request, req) {
+        return this.authService.requestEmailOtp(request, req.ip);
+    }
+    async verifyEmailOtp(request, req, res) {
+        const auth = await this.authService.verifyEmailOtp(request, req.headers['user-agent']);
+        this.setAuthCookies(req, res, auth);
+        return auth;
     }
     async refresh(body, req, res) {
         const refreshToken = parseCookieValue(req.headers.cookie, REFRESH_TOKEN_COOKIE) ??
@@ -147,9 +155,8 @@ __decorate([
     Post('register'),
     __param(0, Body()),
     __param(1, Req()),
-    __param(2, Res({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [EmailRegisterDto, Object, Object]),
+    __metadata("design:paramtypes", [EmailRegisterDto, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "register", null);
 __decorate([
@@ -183,6 +190,23 @@ __decorate([
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", void 0)
 ], AuthController.prototype, "verifyEmail", null);
+__decorate([
+    Post('request-email-otp'),
+    __param(0, Body()),
+    __param(1, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RequestEmailOtpDto, Object]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "requestEmailOtp", null);
+__decorate([
+    Post('verify-email-otp'),
+    __param(0, Body()),
+    __param(1, Req()),
+    __param(2, Res({ passthrough: true })),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [VerifyEmailOtpDto, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "verifyEmailOtp", null);
 __decorate([
     Post('refresh'),
     __param(0, Body()),

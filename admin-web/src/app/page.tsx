@@ -175,13 +175,13 @@ function statusPill(active: boolean, activeText: string, inactiveText: string) {
     <span
       className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
         active
-          ? "border-[#00F5D4]/25 bg-[#00F5D4]/10 text-[#00F5D4]"
+          ? "border-[#6366F1]/25 bg-[#6366F1]/10 text-[#818CF8]"
           : "border-white/10 bg-white/[0.04] text-slate-400"
       }`}
     >
       <span
         className={`h-1.5 w-1.5 rounded-full ${
-          active ? "bg-[#00F5D4]" : "bg-slate-500"
+          active ? "bg-[#818CF8]" : "bg-slate-500"
         }`}
       />
       {active ? activeText : inactiveText}
@@ -318,7 +318,7 @@ function AdminNotificationCenter({ token }: { token: string }) {
         <button
           aria-expanded={isOpen}
           aria-label={`Notifications: ${unreadCount}`}
-          className="relative grid h-10 w-10 place-items-center rounded-xl border border-white/10 text-lg text-slate-200 transition hover:border-[#00F5D4]/40 hover:text-[#00F5D4]"
+          className="relative grid h-10 w-10 place-items-center rounded-xl border border-white/10 text-lg text-slate-200 transition hover:border-[#818CF8]/40 hover:text-[#818CF8]"
           onClick={() => {
             void requestNotificationPermission();
             setIsOpen((current) => !current);
@@ -345,7 +345,7 @@ function AdminNotificationCenter({ token }: { token: string }) {
           )}
         </button>
         {isOpen && (
-          <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#0A1424] text-left shadow-2xl">
+          <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#080C21] text-left shadow-2xl">
             <h2 className="border-b border-white/[0.08] px-4 py-3 text-sm font-semibold">
               Notifications
             </h2>
@@ -373,7 +373,7 @@ function AdminNotificationCenter({ token }: { token: string }) {
                       </div>
                       {!notification.is_read && (
                         <button
-                          className="shrink-0 text-[11px] font-semibold text-[#00F5D4]"
+                          className="shrink-0 text-[11px] font-semibold text-[#818CF8]"
                           onClick={() => void markAsRead(notification.id)}
                           type="button"
                         >
@@ -390,7 +390,7 @@ function AdminNotificationCenter({ token }: { token: string }) {
       </div>
       {banner && (
         <div
-          className="fixed inset-x-4 top-4 z-[60] mx-auto max-w-lg rounded-2xl border border-[#00F5D4]/30 bg-[#0A1424] p-4 shadow-xl"
+          className="fixed inset-x-4 top-4 z-[60] mx-auto max-w-lg rounded-2xl border border-[#6366F1]/30 bg-[#0E142F] p-4 shadow-xl"
           role="status"
         >
           <div className="flex items-start justify-between gap-3">
@@ -402,7 +402,7 @@ function AdminNotificationCenter({ token }: { token: string }) {
             </div>
             <button
               aria-label="Dismiss notification"
-              className="text-xs text-[#00F5D4]"
+              className="text-xs text-[#818CF8]"
               onClick={() => setBanner(null)}
               type="button"
             >
@@ -439,6 +439,10 @@ export default function Home() {
   const [pendingKyc, setPendingKyc] = useState<PendingKyc[]>([]);
   const [providers, setProviders] = useState<AdminProvider[]>([]);
   const [bookings, setBookings] = useState<AdminBooking[]>([]);
+  const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
+  const [bookingStatusFilter, setBookingStatusFilter] = useState<
+    "all" | "searching" | "accepted" | "completed" | "cancelled"
+  >("all");
   const [categoryEdits, setCategoryEdits] = useState<
     Record<number, CategoryEdit>
   >({});
@@ -447,6 +451,9 @@ export default function Home() {
   >({});
   const [providerSkillEdits, setProviderSkillEdits] = useState<
     Record<string, number[]>
+  >({});
+  const [editingProviderSkills, setEditingProviderSkills] = useState<
+    Record<string, boolean>
   >({});
   const [settlementEdits, setSettlementEdits] = useState<
     Record<string, SettlementEdit>
@@ -465,6 +472,7 @@ export default function Home() {
     setPendingKyc([]);
     setProviders([]);
     setProviderSkillEdits({});
+    setEditingProviderSkills({});
     setBookings([]);
     setNotice("");
   }, []);
@@ -830,7 +838,40 @@ export default function Home() {
         },
       );
       setReloadVersion((version) => version + 1);
+      setEditingProviderSkills((current) => ({
+        ...current,
+        [providerId]: false,
+      }));
     }, "Provider service skills saved by admin.");
+  }
+
+  async function deleteBookings(bookingIds: string[]) {
+    if (bookingIds.length === 0 || !token) return;
+    if (
+      !window.confirm(
+        `Delete ${bookingIds.length} selected booking${bookingIds.length === 1 ? "" : "s"}? Financially recorded bookings are protected.`,
+      )
+    ) {
+      return;
+    }
+
+    await runAction(async () => {
+      await apiRequest<{ success: true; deleted_count: number }>(
+        "/admin/bookings/delete",
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({ booking_ids: bookingIds }),
+        },
+      );
+      setBookings((current) =>
+        current.filter((booking) => !bookingIds.includes(booking.id)),
+      );
+      setSelectedBookingIds((current) =>
+        current.filter((id) => !bookingIds.includes(id)),
+      );
+      setReloadVersion((version) => version + 1);
+    }, `${bookingIds.length} booking${bookingIds.length === 1 ? "" : "s"} deleted.`);
   }
 
   async function settleProvider(providerId: string) {
@@ -875,23 +916,23 @@ export default function Home() {
 
   if (!token) {
     return (
-      <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#060D1A] px-5 py-12 text-white">
-        <div className="pointer-events-none absolute -left-40 top-[-10rem] h-[28rem] w-[28rem] rounded-full bg-[#00F5D4]/10 blur-[110px]" />
+      <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#060918] px-5 py-12 text-white">
+        <div className="pointer-events-none absolute -left-40 top-[-10rem] h-[28rem] w-[28rem] rounded-full bg-[#6366F1]/10 blur-[110px]" />
         <div className="pointer-events-none absolute -bottom-48 right-[-8rem] h-[32rem] w-[32rem] rounded-full bg-cyan-500/10 blur-[120px]" />
-        <section className="relative w-full max-w-[460px] rounded-3xl border border-white/10 bg-[#0A1424]/90 p-8 shadow-2xl shadow-black/30 sm:p-10">
+        <section className="relative w-full max-w-[460px] rounded-3xl border border-white/10 bg-[#0E142F]/90 p-8 shadow-2xl shadow-black/30 sm:p-10">
           <div className="mb-9 flex items-center gap-3">
-            <div className="grid h-12 w-12 place-items-center rounded-2xl border border-[#00F5D4]/30 bg-[#00F5D4]/10 text-lg font-black text-[#00F5D4]">
+            <div className="grid h-12 w-12 place-items-center rounded-2xl border border-[#6366F1]/30 bg-[#6366F1]/10 text-lg font-black text-[#818CF8]">
               A
             </div>
             <div>
               <p className="text-sm font-bold tracking-[0.2em] text-white">
-                ALYANI <span className="text-[#00F5D4]">SERVICES</span>
+                ALYANI <span className="text-[#818CF8]">SERVICES</span>
               </p>
               <p className="mt-1 text-xs text-slate-400">Admin control panel</p>
             </div>
           </div>
           <div className="mb-7">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-[#00F5D4]">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-[#818CF8]">
               Secure access
             </p>
             <h1 className="text-3xl font-semibold tracking-tight">Welcome back</h1>
@@ -906,7 +947,7 @@ export default function Home() {
               </span>
               <input
                 autoComplete="tel"
-                className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                className="w-full rounded-xl border border-white/10 bg-[#060918] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#6366F1]/60 focus:ring-2 focus:ring-[#6366F1]/15"
                 onChange={(event) => setPhone(event.target.value)}
                 placeholder="+923001234567"
                 value={phone}
@@ -918,7 +959,7 @@ export default function Home() {
               </span>
               <input
                 autoComplete="name"
-                className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                className="w-full rounded-xl border border-white/10 bg-[#060918] px-4 py-3 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-[#6366F1]/60 focus:ring-2 focus:ring-[#6366F1]/15"
                 onChange={(event) => setFullName(event.target.value)}
                 value={fullName}
               />
@@ -930,7 +971,7 @@ export default function Home() {
                 </span>
                 <input
                   autoComplete="one-time-code"
-                  className="w-full rounded-xl border border-white/10 bg-[#060D1A] px-4 py-3 text-sm tracking-[0.25em] text-white outline-none transition placeholder:tracking-normal placeholder:text-slate-600 focus:border-[#00F5D4]/60 focus:ring-2 focus:ring-[#00F5D4]/10"
+                  className="w-full rounded-xl border border-white/10 bg-[#060918] px-4 py-3 text-sm tracking-[0.25em] text-white outline-none transition placeholder:tracking-normal placeholder:text-slate-600 focus:border-[#6366F1]/60 focus:ring-2 focus:ring-[#6366F1]/15"
                   inputMode="numeric"
                   maxLength={6}
                   onChange={(event) => setOtp(event.target.value)}
@@ -939,7 +980,7 @@ export default function Home() {
                 />
               </label>
               <button
-                className="mt-[30px] shrink-0 rounded-xl border border-white/10 px-4 text-xs font-semibold text-slate-300 transition hover:border-[#00F5D4]/40 hover:text-[#00F5D4] disabled:opacity-50"
+                className="mt-[30px] shrink-0 rounded-xl border border-white/10 px-4 text-xs font-semibold text-slate-300 transition hover:border-[#818CF8]/40 hover:text-[#818CF8] disabled:opacity-50"
                 disabled={busy || !phone.trim()}
                 onClick={sendOtp}
                 type="button"
@@ -948,7 +989,7 @@ export default function Home() {
               </button>
             </div>
             <button
-              className="w-full rounded-xl bg-[#00F5D4] px-4 py-3.5 text-sm font-bold text-[#04101C] shadow-lg shadow-[#00F5D4]/10 transition hover:bg-[#50ffe5] disabled:cursor-not-allowed disabled:opacity-60"
+              className="w-full rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-4 py-3.5 text-sm font-bold text-white shadow-lg shadow-[#6366F1]/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
               disabled={busy || !otpRequested || otp.length !== 6}
               onClick={() =>
                 void runAction(
@@ -967,13 +1008,13 @@ export default function Home() {
                     <span className="w-full border-t border-white/[0.08]" />
                   </div>
                   <div className="relative flex justify-center">
-                    <span className="bg-[#0A1424] px-3 text-[11px] uppercase tracking-[0.18em] text-slate-600">
+                    <span className="bg-[#080C21] px-3 text-[11px] uppercase tracking-[0.18em] text-slate-600">
                       Development
                     </span>
                   </div>
                 </div>
                 <button
-                  className="w-full rounded-xl border border-[#00F5D4]/25 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/[0.12] disabled:opacity-50"
+                  className="w-full rounded-xl border border-[#6366F1]/25 bg-[#6366F1]/[0.06] px-4 py-3 text-sm font-semibold text-[#818CF8] transition hover:bg-[#6366F1]/[0.12] disabled:opacity-50"
                   disabled={busy}
                   onClick={quickDevLogin}
                   type="button"
@@ -996,7 +1037,7 @@ export default function Home() {
             )}
             {notice && (
               <p
-                className="rounded-xl border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm text-[#9efff2]"
+                className="rounded-xl border border-[#6366F1]/20 bg-[#6366F1]/[0.06] px-4 py-3 text-sm text-[#C7D2FE]"
                 role="status"
               >
                 {notice}
@@ -1014,19 +1055,26 @@ export default function Home() {
     { id: "providers", label: "Providers & wallets", count: providers.length },
     { id: "bookings", label: "Live Bookings", count: bookings.length },
   ];
+  const visibleBookings =
+    bookingStatusFilter === "all"
+      ? bookings
+      : bookings.filter((booking) => booking.status === bookingStatusFilter);
+  const allVisibleBookingsSelected =
+    visibleBookings.length > 0 &&
+    visibleBookings.every((booking) => selectedBookingIds.includes(booking.id));
 
   return (
-    <main className="min-h-screen bg-[#060D1A] text-slate-100">
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(0,245,212,0.06),transparent_35%)]" />
+    <main className="min-h-screen bg-[#060918] text-slate-100">
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(99,102,241,0.10),transparent_35%)]" />
       <div className="relative mx-auto max-w-[1440px] px-4 py-6 sm:px-7 lg:px-10">
         <header className="mb-8 flex flex-wrap items-center justify-between gap-5 border-b border-white/[0.08] pb-6">
           <div className="flex items-center gap-3">
-            <div className="grid h-11 w-11 place-items-center rounded-2xl border border-[#00F5D4]/30 bg-[#00F5D4]/10 font-black text-[#00F5D4]">
+            <div className="grid h-11 w-11 place-items-center rounded-2xl border border-[#818CF8]/35 bg-[#6366F1]/15 font-black text-[#C7D2FE] shadow-[0_0_24px_rgba(99,102,241,0.2)]">
               A
             </div>
             <div>
               <p className="text-sm font-bold tracking-[0.18em]">
-                ALYANI <span className="text-[#00F5D4]">SERVICES</span>
+                ALYANI <span className="text-[#A78BFA]">SERVICES</span>
               </p>
               <p className="mt-1 text-xs text-slate-500">Operations dashboard</p>
             </div>
@@ -1057,14 +1105,14 @@ export default function Home() {
             { label: "Live bookings", value: bookings.length, tint: "teal" },
           ].map((stat) => (
             <div
-              className="rounded-2xl border border-white/[0.08] bg-[#0A1424]/85 p-5"
+              className="rounded-2xl border border-white/[0.08] bg-[#0E142F]/85 p-5"
               key={stat.label}
             >
               <p className="text-sm text-slate-400">{stat.label}</p>
               <p
                 className={`mt-3 text-3xl font-semibold tracking-tight ${
                   stat.tint === "teal"
-                    ? "text-[#00F5D4]"
+                    ? "text-[#818CF8]"
                     : stat.tint === "blue"
                       ? "text-sky-300"
                       : "text-violet-300"
@@ -1076,13 +1124,13 @@ export default function Home() {
           ))}
         </section>
 
-        <nav className="mb-6 flex gap-2 overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#0A1424]/80 p-2">
+        <nav className="mb-6 flex gap-2 overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#0E142F]/80 p-2">
           {tabs.map((tab) => (
             <button
               aria-current={activeTab === tab.id ? "page" : undefined}
               className={`flex shrink-0 items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition ${
                 activeTab === tab.id
-                  ? "bg-[#00F5D4] text-[#04101C]"
+                  ? "bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] text-white"
                   : "text-slate-400 hover:bg-white/[0.04] hover:text-white"
               }`}
               key={tab.id}
@@ -1093,7 +1141,7 @@ export default function Home() {
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] ${
                   activeTab === tab.id
-                    ? "bg-[#04101C]/10"
+                    ? "bg-white/20 text-white"
                     : "bg-white/[0.07] text-slate-400"
                 }`}
               >
@@ -1102,7 +1150,7 @@ export default function Home() {
             </button>
           ))}
           <button
-            className="ml-auto shrink-0 rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/[0.04] hover:text-[#00F5D4] disabled:opacity-50"
+            className="ml-auto shrink-0 rounded-xl px-4 py-3 text-sm font-medium text-slate-400 transition hover:bg-white/[0.04] hover:text-[#818CF8] disabled:opacity-50"
             disabled={loadingData}
             onClick={() => setReloadVersion((version) => version + 1)}
             type="button"
@@ -1130,7 +1178,7 @@ export default function Home() {
         )}
         {notice && (
           <div
-            className="mb-5 rounded-xl border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-4 py-3 text-sm text-[#9efff2]"
+            className="mb-5 rounded-xl border border-[#6366F1]/20 bg-[#6366F1]/[0.06] px-4 py-3 text-sm text-[#C7D2FE]"
             role="status"
           >
             {notice}
@@ -1138,16 +1186,16 @@ export default function Home() {
         )}
 
         {loadingData ? (
-          <div className="rounded-2xl border border-white/[0.08] bg-[#0A1424]/80 p-12 text-center text-sm text-slate-400">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#0E142F]/80 p-12 text-center text-sm text-slate-400">
             Loading admin data...
           </div>
         ) : (
           <>
             {activeTab === "kyc" && (
-              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0E142F]/85">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#818CF8]">
                       Identity review
                     </p>
                     <h1 className="mt-2 text-xl font-semibold">Pending KYC approvals</h1>
@@ -1211,7 +1259,7 @@ export default function Home() {
                                   Reject
                                 </button>
                                 <button
-                                  className="rounded-lg bg-[#00F5D4] px-3 py-2 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                                  className="rounded-lg bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-3 py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
                                   disabled={busy}
                                   onClick={() => void reviewKyc(record.id, "approve")}
                                   type="button"
@@ -1230,10 +1278,10 @@ export default function Home() {
             )}
 
             {activeTab === "pricing" && (
-              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0E142F]/85">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#818CF8]">
                       Business controls
                     </p>
                     <h1 className="mt-2 text-xl font-semibold">
@@ -1244,13 +1292,13 @@ export default function Home() {
                     Category rates are charged when a provider accepts a request.
                   </p>
                 </div>
-                <div className="m-4 grid gap-4 rounded-2xl border border-[#00F5D4]/15 bg-[#00F5D4]/[0.04] p-5 sm:m-6 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="m-4 grid gap-4 rounded-2xl border border-[#6366F1]/15 bg-[#6366F1]/[0.04] p-5 sm:m-6 sm:grid-cols-2 lg:grid-cols-4">
                   <label>
                     <span className="mb-2 block text-xs font-medium text-slate-400">
                       Global unpaid commission limit (PKR)
                     </span>
                     <input
-                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      className="w-full rounded-xl border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                       min="0.01"
                       onChange={(event) =>
                         setCommissionSettingsEdit((current) =>
@@ -1273,7 +1321,7 @@ export default function Home() {
                       Global picked-customer limit
                     </span>
                     <input
-                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      className="w-full rounded-xl border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                       min="1"
                       onChange={(event) =>
                         setCommissionSettingsEdit((current) =>
@@ -1300,7 +1348,7 @@ export default function Home() {
                       Flat lead fee when request amount is 0 (PKR)
                     </span>
                     <input
-                      className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                      className="w-full rounded-xl border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                       min="0"
                       onChange={(event) =>
                         setCommissionSettingsEdit((current) =>
@@ -1319,7 +1367,7 @@ export default function Home() {
                   </label>
                   <div className="flex items-end">
                     <button
-                      className="w-full rounded-xl bg-[#00F5D4] px-4 py-2.5 text-sm font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                      className="w-full rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-4 py-2.5 text-sm font-bold text-white transition hover:brightness-110 disabled:opacity-50"
                       disabled={busy || !commissionSettingsEdit}
                       onClick={() => void saveCommissionSettings()}
                       type="button"
@@ -1338,7 +1386,7 @@ export default function Home() {
                     const edit = categoryEdits[category.id];
                     return (
                       <article
-                        className="rounded-2xl border border-white/[0.08] bg-[#060D1A]/60 p-5"
+                        className="rounded-2xl border border-white/[0.08] bg-[#060918]/60 p-5"
                         key={category.id}
                       >
                         <div className="mb-5 flex items-start justify-between gap-3">
@@ -1358,7 +1406,7 @@ export default function Home() {
                               Commission rate (%)
                             </span>
                             <input
-                              className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                              className="w-full rounded-xl border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                               max="100"
                               min="0"
                               onChange={(event) =>
@@ -1380,7 +1428,7 @@ export default function Home() {
                               Base visit fee (PKR)
                             </span>
                             <input
-                              className="w-full rounded-xl border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                              className="w-full rounded-xl border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                               min="0"
                               onChange={(event) =>
                                 setCategoryEdits((current) => ({
@@ -1402,7 +1450,7 @@ export default function Home() {
                             Urdu: {category.name_ur}
                           </p>
                           <button
-                            className="rounded-lg bg-[#00F5D4] px-4 py-2 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                            className="rounded-lg bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-4 py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
                             disabled={busy || !edit}
                             onClick={() => void saveCategory(category.id)}
                             type="button"
@@ -1423,27 +1471,73 @@ export default function Home() {
             )}
 
             {activeTab === "bookings" && (
-              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0E142F]/90">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#A78BFA]">
                       Operations monitor
                     </p>
                     <h1 className="mt-2 text-xl font-semibold">Live Bookings</h1>
                   </div>
-                  <p className="text-sm text-slate-500">
-                    Automatically refreshes every 4 seconds · latest 100 bookings
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500">
+                      Refreshes every 4 seconds · latest 100
+                    </span>
+                    <button
+                      className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      disabled={selectedBookingIds.length === 0 || busy}
+                      onClick={() => void deleteBookings(selectedBookingIds)}
+                      type="button"
+                    >
+                      Delete Selected ({selectedBookingIds.length})
+                    </button>
+                  </div>
                 </div>
-                {bookings.length === 0 ? (
+                <div className="flex flex-wrap gap-2 border-b border-white/[0.06] px-5 py-3 sm:px-7">
+                  {(
+                    ["all", "searching", "accepted", "completed", "cancelled"] as const
+                  ).map((status) => (
+                    <button
+                      aria-pressed={bookingStatusFilter === status}
+                      className={`rounded-full border px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                        bookingStatusFilter === status
+                          ? "border-[#818CF8]/50 bg-[#6366F1]/20 text-[#C7D2FE]"
+                          : "border-white/10 bg-white/[0.03] text-slate-400 hover:text-white"
+                      }`}
+                      key={status}
+                      onClick={() => setBookingStatusFilter(status)}
+                      type="button"
+                    >
+                      {status === "all" ? "All" : status}
+                    </button>
+                  ))}
+                </div>
+                {visibleBookings.length === 0 ? (
                   <p className="px-6 py-12 text-center text-sm text-slate-500">
-                    No bookings found.
+                    No bookings found for this filter.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1100px] text-left text-sm">
+                    <table className="w-full min-w-[1180px] text-left text-sm">
                       <thead className="bg-white/[0.025] text-xs uppercase tracking-wider text-slate-500">
                         <tr>
+                          <th className="px-4 py-4">
+                            <input
+                              aria-label="Select all visible bookings"
+                              checked={allVisibleBookingsSelected}
+                              onChange={(event) => {
+                                const visibleIds = visibleBookings.map(
+                                  (booking) => booking.id,
+                                );
+                                setSelectedBookingIds((current) =>
+                                  event.target.checked
+                                    ? Array.from(new Set([...current, ...visibleIds]))
+                                    : current.filter((id) => !visibleIds.includes(id)),
+                                );
+                              }}
+                              type="checkbox"
+                            />
+                          </th>
                           <th className="px-5 py-4 font-medium">Booking</th>
                           <th className="px-5 py-4 font-medium">Customer / provider</th>
                           <th className="px-5 py-4 font-medium">Service</th>
@@ -1452,11 +1546,26 @@ export default function Home() {
                           <th className="px-5 py-4 text-right font-medium">Quote</th>
                           <th className="px-5 py-4 text-right font-medium">Agreed</th>
                           <th className="px-5 py-4 font-medium">Created</th>
+                          <th className="px-5 py-4 font-medium">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/[0.06]">
-                        {bookings.map((booking) => (
+                        {visibleBookings.map((booking) => (
                           <tr className="align-top hover:bg-white/[0.02]" key={booking.id}>
+                            <td className="px-4 py-4">
+                              <input
+                                aria-label={`Select booking ${booking.id.slice(0, 8)}`}
+                                checked={selectedBookingIds.includes(booking.id)}
+                                onChange={(event) =>
+                                  setSelectedBookingIds((current) =>
+                                    event.target.checked
+                                      ? [...current, booking.id]
+                                      : current.filter((id) => id !== booking.id),
+                                  )
+                                }
+                                type="checkbox"
+                              />
+                            </td>
                             <td className="px-5 py-4">
                               <p className="font-mono text-xs text-slate-300">
                                 {booking.id.slice(0, 8)}
@@ -1482,7 +1591,7 @@ export default function Home() {
                               </p>
                             </td>
                             <td className="px-5 py-4">
-                              <span className="inline-flex rounded-full border border-[#00F5D4]/20 bg-[#00F5D4]/[0.06] px-2.5 py-1 text-xs capitalize text-[#00F5D4]">
+                              <span className="inline-flex rounded-full border border-[#6366F1]/20 bg-[#6366F1]/[0.06] px-2.5 py-1 text-xs capitalize text-[#818CF8]">
                                 {booking.status.replaceAll("_", " ")}
                               </span>
                             </td>
@@ -1496,13 +1605,24 @@ export default function Home() {
                                 ? "—"
                                 : formatPkr(booking.quoted_price_pkr)}
                             </td>
-                            <td className="px-5 py-4 text-right font-semibold text-[#00F5D4]">
+                            <td className="px-5 py-4 text-right font-semibold text-[#818CF8]">
                               {booking.agreed_price_pkr === null
                                 ? "—"
                                 : formatPkr(booking.agreed_price_pkr)}
                             </td>
                             <td className="px-5 py-4 text-xs text-slate-500">
                               {new Date(booking.created_at).toLocaleString()}
+                            </td>
+                            <td className="px-5 py-4">
+                              <button
+                                aria-label={`Delete booking ${booking.id.slice(0, 8)}`}
+                                className="rounded-lg border border-rose-400/25 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/15 disabled:opacity-40"
+                                disabled={busy}
+                                onClick={() => void deleteBookings([booking.id])}
+                                type="button"
+                              >
+                                Delete
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -1514,10 +1634,10 @@ export default function Home() {
             )}
 
             {activeTab === "providers" && (
-              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A1424]/85">
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0E142F]/85">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#00F5D4]">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#818CF8]">
                       Provider accounts
                     </p>
                     <h1 className="mt-2 text-xl font-semibold">
@@ -1562,67 +1682,132 @@ export default function Home() {
                                 {statusPill(provider.is_online, "Online", "Offline")}
                               </div>
                               <div className="mt-4 max-w-2xl">
-                                <p className="mb-2 text-xs font-semibold text-slate-400">
-                                  Admin-approved service skills · choose 1–2
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                  {categories.map((category) => {
-                                    const selected = skillIds.includes(category.id);
-                                    const disabled =
-                                      !selected &&
-                                      (!category.is_active || skillIds.length >= 2);
-                                    return (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {(provider.category_ids ?? []).length === 0 ? (
+                                    <span className="text-xs text-slate-500">
+                                      No approved skills yet
+                                    </span>
+                                  ) : (
+                                    provider.category_ids.map((categoryId) => {
+                                      const categoryName =
+                                        categories.find((c) => c.id === categoryId)
+                                          ?.name_en ?? `Category #${categoryId}`;
+                                      return (
+                                        <span
+                                          className="rounded-full border border-[#6366F1]/35 bg-[#4F46E5]/15 px-2.5 py-1 text-xs font-semibold text-[#C7D2FE]"
+                                          key={categoryId}
+                                        >
+                                          {categoryName}
+                                        </span>
+                                      );
+                                    })
+                                  )}
+                                  <button
+                                    className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-xs font-semibold text-slate-200 transition hover:border-[#818CF8]/60 hover:text-white"
+                                    onClick={() =>
+                                      setEditingProviderSkills((current) => ({
+                                        ...current,
+                                        [provider.user_id]: !current[provider.user_id],
+                                      }))
+                                    }
+                                    type="button"
+                                  >
+                                    {editingProviderSkills[provider.user_id]
+                                      ? "Close Skills"
+                                      : "Edit Skills"}
+                                  </button>
+                                </div>
+                                {editingProviderSkills[provider.user_id] && (
+                                  <div className="mt-3 rounded-xl border border-white/10 bg-[#080C21] p-3">
+                                    <p className="mb-2 text-xs font-semibold text-slate-400">
+                                      Admin-approved service skills · choose 1–2
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                      {categories.map((category) => {
+                                        const selected = skillIds.includes(
+                                          category.id,
+                                        );
+                                        const disabled =
+                                          !selected &&
+                                          (!category.is_active ||
+                                            skillIds.length >= 2);
+                                        return (
+                                          <button
+                                            aria-pressed={selected}
+                                            className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                                              selected
+                                                ? "border-[#818CF8]/70 bg-[#4F46E5]/20 text-[#C7D2FE]"
+                                                : "border-white/10 text-slate-400 hover:border-white/25"
+                                            }`}
+                                            disabled={disabled || busy}
+                                            key={category.id}
+                                            onClick={() =>
+                                              setProviderSkillEdits((current) => {
+                                                const selectedIds =
+                                                  current[provider.user_id] ??
+                                                  provider.category_ids;
+                                                const nextIds = selected
+                                                  ? selectedIds.filter(
+                                                      (id) => id !== category.id,
+                                                    )
+                                                  : [...selectedIds, category.id];
+                                                return {
+                                                  ...current,
+                                                  [provider.user_id]: nextIds,
+                                                };
+                                              })
+                                            }
+                                            type="button"
+                                          >
+                                            {selected ? "✓ " : ""}
+                                            {category.name_en}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    <div className="mt-3 flex flex-wrap gap-2">
                                       <button
-                                        aria-pressed={selected}
-                                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                                          selected
-                                            ? "border-[#00F5D4]/60 bg-[#00F5D4]/10 text-[#00F5D4]"
-                                            : "border-white/10 text-slate-400 hover:border-white/25"
-                                        }`}
-                                        disabled={disabled || busy}
-                                        key={category.id}
+                                        className="rounded-lg border border-[#6366F1]/40 bg-[#4F46E5]/20 px-3 py-2 text-xs font-semibold text-[#C7D2FE] transition hover:bg-[#4F46E5] hover:text-white disabled:opacity-50"
+                                        disabled={
+                                          busy ||
+                                          skillIds.length < 1 ||
+                                          skillIds.length > 2 ||
+                                          (skillIds.length ===
+                                            provider.category_ids.length &&
+                                            skillIds.every(
+                                              (id, index) =>
+                                                id === provider.category_ids[index],
+                                            ))
+                                        }
                                         onClick={() =>
-                                          setProviderSkillEdits((current) => {
-                                            const selectedIds =
-                                              current[provider.user_id] ??
-                                              provider.category_ids;
-                                            const nextIds = selected
-                                              ? selectedIds.filter(
-                                                  (id) => id !== category.id,
-                                                )
-                                              : [...selectedIds, category.id];
-                                            return {
-                                              ...current,
-                                              [provider.user_id]: nextIds,
-                                            };
-                                          })
+                                          void saveProviderSkills(provider.user_id)
                                         }
                                         type="button"
                                       >
-                                        {selected ? "✓ " : ""}
-                                        {category.name_en}
+                                        Approve skill changes
                                       </button>
-                                    );
-                                  })}
-                                </div>
-                                <button
-                                  className="mt-2 rounded-lg border border-[#00F5D4]/25 px-3 py-2 text-xs font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/10 disabled:opacity-50"
-                                  disabled={
-                                    busy ||
-                                    skillIds.length < 1 ||
-                                    skillIds.length > 2 ||
-                                    skillIds.length === provider.category_ids.length &&
-                                      skillIds.every((id, index) =>
-                                        id === provider.category_ids[index],
-                                      )
-                                  }
-                                  onClick={() =>
-                                    void saveProviderSkills(provider.user_id)
-                                  }
-                                  type="button"
-                                >
-                                  Approve skill changes
-                                </button>
+                                      <button
+                                        className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-slate-400 transition hover:text-white"
+                                        onClick={() => {
+                                          setProviderSkillEdits((current) => ({
+                                            ...current,
+                                            [provider.user_id]:
+                                              provider.category_ids,
+                                          }));
+                                          setEditingProviderSkills(
+                                            (current) => ({
+                                              ...current,
+                                              [provider.user_id]: false,
+                                            }),
+                                          );
+                                        }}
+                                        type="button"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             </div>
                             <div className="grid min-w-[220px] grid-cols-2 gap-3 text-right">
@@ -1648,13 +1833,13 @@ export default function Home() {
                             </div>
                           </div>
 
-                          <div className="mt-5 grid gap-4 rounded-xl border border-white/[0.07] bg-[#060D1A]/55 p-4 lg:grid-cols-[minmax(150px,0.8fr)_minmax(150px,0.8fr)_auto_minmax(420px,1.5fr)] lg:items-end">
+                          <div className="mt-5 grid gap-4 rounded-xl border border-white/[0.07] bg-[#060918]/55 p-4 lg:grid-cols-[minmax(150px,0.8fr)_minmax(150px,0.8fr)_auto_minmax(420px,1.5fr)] lg:items-end">
                             <label>
                               <span className="mb-2 block text-xs font-medium text-slate-400">
                                 PKR block limit override
                               </span>
                               <input
-                                className="w-full rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                className="w-full rounded-lg border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                                 min="0.01"
                                 onChange={(event) =>
                                   setProviderEdits((current) => ({
@@ -1684,7 +1869,7 @@ export default function Home() {
                                 Picked-customer limit override
                               </span>
                               <input
-                                className="w-full rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                className="w-full rounded-lg border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                                 min="1"
                                 onChange={(event) =>
                                   setProviderEdits((current) => ({
@@ -1726,7 +1911,7 @@ export default function Home() {
                               <button
                                 className={`rounded-lg px-3 py-2.5 text-xs font-bold transition disabled:opacity-50 ${
                                   provider.is_locked
-                                    ? "bg-[#00F5D4] text-[#04101C] hover:bg-[#50ffe5]"
+                                    ? "bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] text-white hover:brightness-110"
                                     : "border border-rose-300/20 text-rose-200 hover:bg-rose-300/10"
                                 }`}
                                 disabled={
@@ -1743,7 +1928,7 @@ export default function Home() {
                             <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(130px,1fr)_auto_auto]">
                               <input
                                 aria-label="Settlement amount in PKR"
-                                className="min-w-0 rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
+                                className="min-w-0 rounded-lg border border-white/10 bg-[#080C21] px-3 py-2.5 text-sm text-white outline-none focus:border-[#6366F1]/50"
                                 min="0.01"
                                 onChange={(event) =>
                                   setSettlementEdits((current) => ({
@@ -1761,7 +1946,7 @@ export default function Home() {
                               />
                               <select
                                 aria-label="Payment method"
-                                className="rounded-lg border border-white/10 bg-[#0A1424] px-2 py-2.5 text-xs text-slate-200 outline-none focus:border-[#00F5D4]/50"
+                                className="rounded-lg border border-white/10 bg-[#080C21] px-2 py-2.5 text-xs text-slate-200 outline-none focus:border-[#6366F1]/50"
                                 onChange={(event) =>
                                   setSettlementEdits((current) => ({
                                     ...current,
@@ -1780,7 +1965,7 @@ export default function Home() {
                               </select>
                               <input
                                 aria-label="Payment reference"
-                                className="min-w-0 rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-xs text-white outline-none focus:border-[#00F5D4]/50"
+                                className="min-w-0 rounded-lg border border-white/10 bg-[#080C21] px-3 py-2.5 text-xs text-white outline-none focus:border-[#6366F1]/50"
                                 onChange={(event) =>
                                   setSettlementEdits((current) => ({
                                     ...current,
@@ -1794,7 +1979,7 @@ export default function Home() {
                                 value={settlement?.payment_reference ?? ""}
                               />
                               <button
-                                className="rounded-lg border border-[#00F5D4]/25 px-3 py-2.5 text-xs font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/10 disabled:opacity-50"
+                                className="rounded-lg border border-[#6366F1]/25 px-3 py-2.5 text-xs font-semibold text-[#818CF8] transition hover:bg-[#6366F1]/10 disabled:opacity-50"
                                 disabled={
                                   busy ||
                                   !settlement?.amount_pkr ||
@@ -1807,7 +1992,7 @@ export default function Home() {
                               </button>
                               {provider.is_locked && (
                                 <button
-                                  className="rounded-lg bg-[#00F5D4] px-3 py-2.5 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                                  className="rounded-lg bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-3 py-2.5 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
                                   disabled={
                                     busy ||
                                     provider.wallet_balance_pkr <= 0 ||

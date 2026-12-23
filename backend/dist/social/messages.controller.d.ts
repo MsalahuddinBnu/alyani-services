@@ -11,5 +11,18 @@ export declare class MessagesController {
         booking_id: string;
         sender_id: string;
         created_at: Date;
+        delivered_at: Date | null;
+        seen_at: Date | null;
     }[]>;
+    markSeen(user: AuthenticatedUser, bookingId: string): Promise<{
+        updated: number;
+        unread_count: number;
+    }>;
+}
+export declare class ChatReceiptsController {
+    private readonly socialService;
+    constructor(socialService: SocialService);
+    getUnreadCount(user: AuthenticatedUser): Promise<{
+        unread_count: number;
+    }>;
 }

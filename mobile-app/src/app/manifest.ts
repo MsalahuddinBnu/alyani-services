@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Trusted home services in Pakistan",
     start_url: "/",
     display: "standalone",
-    background_color: "#060D1A",
-    theme_color: "#060D1A",
+    background_color: "#060918",
+    theme_color: "#060918",
     lang: "en",
     dir: "ltr",
     icons: [

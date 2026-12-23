@@ -5,6 +5,7 @@ export declare class CreateBookingDto {
     city?: string;
     address_text: string;
     description?: string;
+    photo_urls?: string[];
     booking_details?: Record<string, unknown>;
     delivery_mode?: 'direct' | 'broadcast';
     target_provider_id?: string;

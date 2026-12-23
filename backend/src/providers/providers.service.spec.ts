@@ -74,7 +74,7 @@ describe('ProvidersService', () => {
     });
     expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining('SET city = $2, cnic_number = $3'),
-      [provider.id, onboarding.city, onboarding.cnic_number],
+      [provider.id, onboarding.city, onboarding.cnic_number, []],
     );
     expect(client.query).toHaveBeenCalledWith(
       expect.stringContaining('doc_or_issue_type'),
@@ -231,6 +231,7 @@ describe('ProvidersService', () => {
       rating_avg: 4.85,
       total_jobs: 14,
       completed_jobs_count: 14,
+      portfolio_photo_urls: [],
       distance_km: 3.4,
     });
     expect(results[0]).not.toHaveProperty('phone');
@@ -275,8 +276,102 @@ describe('ProvidersService', () => {
         rating_avg: 5,
         total_jobs: 5,
         completed_jobs_count: 5,
+        portfolio_photo_urls: [],
         distance_km: null,
       },
     ]);
+  });
+
+  it('normalizes 03XXXXXXXXX mobile numbers and validates up to 3 showcase JPEG photos', async () => {
+    const { plainToInstance } = await import('class-transformer');
+    const { validate } = await import('class-validator');
+    const { ProviderOnboardingDto } = await import(
+      './dto/provider-onboarding.dto.js'
+    );
+
+    const jpegDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const localDto = plainToInstance(ProviderOnboardingDto, {
+      ...onboarding,
+      phone: '03001234567',
+      portfolio_photo_urls: [jpegDataUrl, jpegDataUrl, jpegDataUrl],
+    });
+    expect(await validate(localDto)).toHaveLength(0);
+
+    const intlDto = plainToInstance(ProviderOnboardingDto, {
+      ...onboarding,
+      phone: '+923001234567',
+    });
+    expect(await validate(intlDto)).toHaveLength(0);
+
+    const invalidPhoneDto = plainToInstance(ProviderOnboardingDto, {
+      ...onboarding,
+      phone: '02112345678',
+    });
+    expect((await validate(invalidPhoneDto)).length).toBeGreaterThan(0);
+
+    const tooManyPhotosDto = plainToInstance(ProviderOnboardingDto, {
+      ...onboarding,
+      phone: '03001234567',
+      portfolio_photo_urls: [jpegDataUrl, jpegDataUrl, jpegDataUrl, jpegDataUrl],
+    });
+    expect((await validate(tooManyPhotosDto)).length).toBeGreaterThan(0);
+
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ onboarding_complete: false, is_verified: false }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 17 }], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: provider.id }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              onboarding_complete: true,
+              is_verified: false,
+              is_locked: false,
+              city: onboarding.city,
+              lat: null,
+              lng: null,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'kyc-id',
+              cnic_number: onboarding.cnic_number,
+              status: 'pending',
+            },
+          ],
+        }),
+    };
+    const service = new ProvidersService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(client as never),
+      } as never as DatabaseService,
+      { notifyAdmins: vi.fn().mockResolvedValue(undefined) } as never as NotificationsService,
+    );
+
+    await service.completeOnboarding(provider, {
+      ...onboarding,
+      phone: '03001234567',
+      portfolio_photo_urls: [jpegDataUrl],
+    });
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('SET phone = $2, full_name = $3'),
+      [provider.id, '+923001234567', onboarding.full_name],
+    );
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('portfolio_photo_urls = $4'),
+      [provider.id, onboarding.city, onboarding.cnic_number, [jpegDataUrl]],
+    );
   });
 });

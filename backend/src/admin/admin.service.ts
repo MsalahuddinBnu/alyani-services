@@ -40,6 +40,7 @@ interface AdminProviderRow extends QueryResultRow {
   is_verified: boolean;
   is_locked: boolean;
   is_online: boolean;
+  portfolio_photo_urls?: string[];
 }
 
 interface ProviderLockRow extends QueryResultRow {
@@ -89,6 +90,7 @@ interface AdminBookingRow extends QueryResultRow {
   agreed_price_pkr: string | null;
   created_at: Date;
   completed_at: Date | null;
+  photo_urls?: string[];
 }
 
 export interface PendingKycRow extends QueryResultRow {
@@ -154,7 +156,9 @@ export class AdminService {
                 WHERE provider_service.provider_id = profile.user_id
                 ORDER BY provider_service.category_id ASC
               ) AS category_ids,
-              profile.is_verified, profile.is_locked, profile.is_online
+              profile.is_verified, profile.is_locked, profile.is_online,
+              COALESCE(profile.portfolio_photo_urls, '{}'::text[])
+                AS portfolio_photo_urls
        FROM public.provider_profiles AS profile
        JOIN public.users AS users ON users.id = profile.user_id
        CROSS JOIN public.platform_commission_settings AS settings
@@ -172,6 +176,9 @@ export class AdminService {
         provider.commission_block_limit_pkr_override === null
           ? null
           : Number(provider.commission_block_limit_pkr_override),
+      portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+        ? provider.portfolio_photo_urls
+        : [],
     }));
   }
 
@@ -181,7 +188,8 @@ export class AdminService {
               b.status, b.address_text, customer.full_name AS customer_name,
               provider.full_name AS provider_name, b.offered_price_pkr,
               b.quoted_price_pkr, b.agreed_price_pkr, b.created_at,
-              b.completed_at
+              b.completed_at,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls
        FROM public.bookings AS b
        JOIN public.service_categories AS category ON category.id = b.category_id
        JOIN public.users AS customer ON customer.id = b.customer_id
@@ -203,7 +211,74 @@ export class AdminService {
         booking.agreed_price_pkr === null
           ? null
           : Number(booking.agreed_price_pkr),
+      photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
     }));
+  }
+
+  async deleteBookings(bookingIds: string[], adminUserId: string) {
+    return this.database.transaction(async (client) => {
+      for (const bookingId of bookingIds) {
+        const bookingResult = await client.query<{
+          id: string;
+          booking_snapshot: Record<string, unknown>;
+        }>(
+          `SELECT b.id, to_jsonb(b) - 'photo_urls' AS booking_snapshot
+           FROM public.bookings AS b
+           WHERE b.id = $1
+           FOR UPDATE`,
+          [bookingId],
+        );
+        const booking = bookingResult.rows[0];
+        if (!booking) {
+          throw new NotFoundException(`Booking ${bookingId} was not found.`);
+        }
+
+        const financialRecords = await client.query<{ id: string }>(
+          `SELECT id
+           FROM public.wallet_ledger
+           WHERE booking_id = $1
+           LIMIT 1`,
+          [bookingId],
+        );
+        if (financialRecords.rows.length > 0) {
+          throw new ConflictException(
+            `Booking ${bookingId} has financial records and cannot be deleted.`,
+          );
+        }
+
+        await client.query(
+          `INSERT INTO public.admin_booking_deletion_audit (
+             booking_id, admin_user_id, booking_snapshot
+           )
+           VALUES ($1, $2, $3::jsonb)`,
+          [bookingId, adminUserId, JSON.stringify(booking.booking_snapshot)],
+        );
+        await client.query(
+          `UPDATE public.kyc_and_disputes
+           SET booking_id = NULL
+           WHERE booking_id = $1`,
+          [bookingId],
+        );
+        await client.query(
+          `DELETE FROM public.booking_bids WHERE booking_id = $1`,
+          [bookingId],
+        );
+        await client.query(
+          `DELETE FROM public.messages WHERE booking_id = $1`,
+          [bookingId],
+        );
+        await client.query(
+          `DELETE FROM public.booking_provider_requests WHERE booking_id = $1`,
+          [bookingId],
+        );
+        await client.query(
+          `DELETE FROM public.bookings WHERE id = $1`,
+          [bookingId],
+        );
+      }
+
+      return { success: true, deleted_count: bookingIds.length };
+    });
   }
 
   settleProvider(userId: string, payment: SettleWalletDto) {

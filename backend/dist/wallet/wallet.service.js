@@ -118,6 +118,12 @@ let WalletService = class WalletService {
         return this.settleProvider(user.id, payment);
     }
     async settleProvider(providerId, payment) {
+        return this.recordSettlement(providerId, payment, false);
+    }
+    async settleAndUnlockProvider(providerId, payment) {
+        return this.recordSettlement(providerId, payment, true);
+    }
+    async recordSettlement(providerId, payment, unlockAfter) {
         const paymentReference = payment.payment_reference.trim();
         if (!paymentReference) {
             throw new BadRequestException('Payment reference cannot be empty.');
@@ -143,15 +149,22 @@ let WalletService = class WalletService {
             }
             const updateResult = await client.query(`UPDATE public.provider_profiles
          SET wallet_balance_pkr = wallet_balance_pkr - $2::numeric,
+             picked_customers_count = CASE
+               WHEN $3::boolean THEN 0 ELSE picked_customers_count END,
+             is_locked = CASE WHEN $3::boolean THEN FALSE ELSE is_locked END,
+             is_online = CASE WHEN $3::boolean THEN FALSE ELSE is_online END,
              updated_at = NOW()
          WHERE user_id = $1
            AND wallet_balance_pkr >= $2::numeric
+           AND (NOT $3::boolean OR wallet_balance_pkr = $2::numeric)
          RETURNING wallet_balance_pkr, picked_customers_count,
                    commission_block_limit_pkr,
-                   commission_block_limit_picked_count, is_locked, is_online`, [providerId, payment.amount_pkr]);
+                   commission_block_limit_picked_count, is_locked, is_online`, [providerId, payment.amount_pkr, unlockAfter]);
             const updatedProfile = updateResult.rows[0];
             if (!updatedProfile) {
-                throw new BadRequestException('Settlement amount exceeds the outstanding wallet balance.');
+                throw new BadRequestException(unlockAfter
+                    ? 'Settle the full outstanding commission before unlocking.'
+                    : 'Settlement amount exceeds the outstanding wallet balance.');
             }
             const ledgerResult = await client.query(`INSERT INTO public.wallet_ledger (
            provider_id, entry_type, amount_pkr, payment_reference, payment_method

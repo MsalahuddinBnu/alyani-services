@@ -2,9 +2,23 @@
 
 :root {
   color-scheme: dark;
-  --background: #060d1a;
-  --foreground: #eff8f7;
-  --accent: #00f5d4;
+  --background: #060918;
+  --background-alt: #080c21;
+  --card-bg: #0e142f;
+  --card-border: rgba(255, 255, 255, 0.08);
+  --foreground: #ffffff;
+  --body-text: #cbd5e1;
+  --secondary-text: #94a3b8;
+  --accent: #6366f1;
+  --electric-indigo: #4f46e5;
+  --vibrant-purple: #7c3aed;
+  --royal-blue: #3b82f6;
+  --periwinkle: #818cf8;
+  --soft-lavender: #a78bfa;
+  --success: #10b981;
+  --pending: #f59e0b;
+  --danger: #ef4444;
+  --accent-blue: #93c5fd;
 }
 
 @theme inline {

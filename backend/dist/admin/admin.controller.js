@@ -10,7 +10,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Post, Patch, UseGuards, } from '@nestjs/common';
+import { Body, Delete, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Post, Patch, UseGuards, } from '@nestjs/common';
 import { AdminOnlyGuard } from '../auth/admin-only.guard.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { AdminService } from './admin.service.js';
@@ -18,7 +18,11 @@ import { ReviewKycDto } from './dto/review-kyc.dto.js';
 import { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
 import { UpdateCommissionSettingsDto } from './dto/update-commission-settings.dto.js';
 import { UpdateProviderCommissionLimitsDto } from './dto/update-provider-commission-limits.dto.js';
+import { SetProviderLockDto } from './dto/set-provider-lock.dto.js';
+import { UpdateProviderSkillsDto } from './dto/update-provider-skills.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import { DeleteBookingsDto } from './dto/delete-bookings.dto.js';
 let AdminController = class AdminController {
     adminService;
     constructor(adminService) {
@@ -33,6 +37,12 @@ let AdminController = class AdminController {
     getBookings() {
         return this.adminService.getBookings();
     }
+    deleteBookings(user, request) {
+        return this.adminService.deleteBookings(request.booking_ids, user.id);
+    }
+    deleteBooking(user, bookingId) {
+        return this.adminService.deleteBookings([bookingId], user.id);
+    }
     getCommissionSettings() {
         return this.adminService.getCommissionSettings();
     }
@@ -45,8 +55,17 @@ let AdminController = class AdminController {
     updateProviderCommissionLimits(userId, update) {
         return this.adminService.updateProviderCommissionLimits(userId, update);
     }
+    setProviderLock(userId, update) {
+        return this.adminService.setProviderLock(userId, update.is_locked);
+    }
+    updateProviderSkills(userId, update) {
+        return this.adminService.updateProviderSkills(userId, update.category_ids);
+    }
     settleProvider(userId, payment) {
         return this.adminService.settleProvider(userId, payment);
+    }
+    settleAndUnlockProvider(userId, payment) {
+        return this.adminService.settleAndUnlockProvider(userId, payment);
     }
     waiveBookingCommission(bookingId) {
         return this.adminService.waiveBookingCommission(bookingId);
@@ -77,6 +96,22 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "getBookings", null);
 __decorate([
+    Post('bookings/delete'),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, DeleteBookingsDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "deleteBookings", null);
+__decorate([
+    Delete('bookings/:bookingId'),
+    __param(0, CurrentUser()),
+    __param(1, Param('bookingId', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "deleteBooking", null);
+__decorate([
     Get('commission-settings'),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
@@ -106,6 +141,22 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "updateProviderCommissionLimits", null);
 __decorate([
+    Patch('providers/:userId/lock'),
+    __param(0, Param('userId', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, SetProviderLockDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "setProviderLock", null);
+__decorate([
+    Patch('providers/:userId/skills'),
+    __param(0, Param('userId', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, UpdateProviderSkillsDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "updateProviderSkills", null);
+__decorate([
     Post('providers/:userId/settle'),
     __param(0, Param('userId', ParseUUIDPipe)),
     __param(1, Body()),
@@ -113,6 +164,14 @@ __decorate([
     __metadata("design:paramtypes", [String, SettleWalletDto]),
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "settleProvider", null);
+__decorate([
+    Post('providers/:userId/settle-and-unlock'),
+    __param(0, Param('userId', ParseUUIDPipe)),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, SettleWalletDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "settleAndUnlockProvider", null);
 __decorate([
     Post('bookings/:bookingId/waive-commission'),
     __param(0, Param('bookingId', ParseUUIDPipe)),

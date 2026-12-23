@@ -70,6 +70,24 @@ export declare class WalletService {
             created_at: Date;
         };
     }>;
+    settleAndUnlockProvider(providerId: string, payment: SettleWalletDto): Promise<{
+        wallet_balance_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
+        is_locked: boolean;
+        is_online: boolean;
+        ledger_entry: {
+            amount_pkr: number;
+            id: string;
+            booking_id: string | null;
+            entry_type: string;
+            payment_reference: string | null;
+            payment_method: SettlementMethod | null;
+            created_at: Date;
+        };
+    }>;
+    private recordSettlement;
     private addCommissionBalance;
     waiveBookingCommission(bookingId: string): Promise<{
         booking_id: string;

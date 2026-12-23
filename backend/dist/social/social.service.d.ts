@@ -10,6 +10,8 @@ export interface MessageRow extends QueryResultRow {
     sender_id: string;
     content: string;
     created_at: Date;
+    delivered_at: Date | null;
+    seen_at: Date | null;
 }
 export interface KycRecordRow extends QueryResultRow {
     id: string;
@@ -30,7 +32,16 @@ export declare class SocialService {
         booking_id: string;
         sender_id: string;
         created_at: Date;
+        delivered_at: Date | null;
+        seen_at: Date | null;
     }[]>;
+    markConversationSeen(user: AuthenticatedUser, bookingId: string): Promise<{
+        updated: number;
+        unread_count: number;
+    }>;
+    getUnreadChatCount(user: AuthenticatedUser): Promise<{
+        unread_count: number;
+    }>;
     submitKyc(user: AuthenticatedUser, request: SubmitKycDto): Promise<{
         is_verified: boolean;
         records: KycRecordRow[];
@@ -40,5 +51,6 @@ export declare class SocialService {
         records: KycRecordRow[];
     }>;
     private assertBookingParticipant;
+    private countUnreadMessages;
     private assertProvider;
 }

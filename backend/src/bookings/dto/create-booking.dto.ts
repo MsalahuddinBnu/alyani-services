@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsNumber,
@@ -9,6 +11,7 @@ import {
   IsUUID,
   Max,
   MaxLength,
+  Matches,
   Min,
   MinLength,
   ValidateIf,
@@ -48,6 +51,16 @@ export class CreateBookingDto {
   @IsString()
   @MaxLength(5000)
   description?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @IsString({ each: true })
+  @MaxLength(1_400_000, { each: true })
+  @Matches(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/, {
+    each: true,
+  })
+  photo_urls?: string[];
 
   @IsOptional()
   @IsObject()

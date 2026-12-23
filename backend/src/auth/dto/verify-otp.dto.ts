@@ -9,7 +9,7 @@ import { AuthRole } from '../auth.types.js';
 
 export class VerifyOtpDto {
   @IsString()
-  @Matches(/^\+?[1-9]\d{6,14}$/)
+  @Matches(/^(?:03\d{9}|\+923\d{9})$/)
   phone!: string;
 
   @IsString()

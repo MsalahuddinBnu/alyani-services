@@ -14,6 +14,7 @@ export declare class BookingsService {
     constructor(database: DatabaseService, notifications: NotificationsService, walletService: WalletService);
     create(user: AuthenticatedUser, request: CreateBookingDto): Promise<{
         offered_price_pkr: number;
+        photo_urls: any[];
         agreed_price_pkr: null;
         base_visit_fee_pkr: number;
         id: string;
@@ -39,6 +40,7 @@ export declare class BookingsService {
     findAvailable(user: AuthenticatedUser): Promise<{
         address_text: string;
         offered_price_pkr: number;
+        photo_urls: string[];
         lat: null;
         lng: null;
         distance_km: number | null;
@@ -61,6 +63,7 @@ export declare class BookingsService {
         pickup_lat: number | null;
         pickup_lng: number | null;
         offered_price_pkr: number;
+        photo_urls: string[];
         agreed_price_pkr: number | null;
         quoted_price_pkr: number | null;
         id: string;

@@ -60,7 +60,8 @@ let BookingsService = class BookingsService {
         const result = await this.database.query(`INSERT INTO public.bookings (
          customer_id, category_id, pricing_mode, status, pickup_location,
          address_text, description, offered_price_pkr, agreed_price_pkr,
-         city, target_provider_id, delivery_mode, broadcasted_at, booking_details
+         city, target_provider_id, delivery_mode, broadcasted_at, booking_details,
+         photo_urls
        )
        VALUES (
          $1::uuid, $2::int, $3::text, $4::text,
@@ -76,11 +77,11 @@ let BookingsService = class BookingsService {
          $7::text, $8::text, $9::numeric, NULL,
          $10::text, $11::uuid, $12::text,
          CASE WHEN $12::text = 'broadcast' THEN NOW() ELSE NULL END,
-         $13::jsonb
+         $13::jsonb, $14::text[]
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
                  agreed_price_pkr, city, delivery_mode, target_provider_id,
-                 booking_details, created_at`, [
+                 booking_details, created_at, photo_urls`, [
             user.id,
             category.id,
             category.pricing_mode,
@@ -94,6 +95,7 @@ let BookingsService = class BookingsService {
             targetProviderId,
             deliveryMode,
             JSON.stringify(sanitizedDetails),
+            request.photo_urls ?? [],
         ]);
         const booking = result.rows[0];
         if (!booking) {
@@ -183,6 +185,7 @@ let BookingsService = class BookingsService {
         return {
             ...booking,
             offered_price_pkr: Number(booking.offered_price_pkr),
+            photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
             agreed_price_pkr: null,
             base_visit_fee_pkr: Number(category.base_visit_fee_pkr),
         };
@@ -367,6 +370,7 @@ let BookingsService = class BookingsService {
               b.city, b.delivery_mode,
               (b.target_provider_id = $1::uuid) AS is_direct_request,
               b.booking_details,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls,
               b.address_text, b.description, b.offered_price_pkr,
               ST_Y(b.pickup_location::geometry) AS lat,
               ST_X(b.pickup_location::geometry) AS lng,
@@ -423,6 +427,7 @@ let BookingsService = class BookingsService {
             ...booking,
             address_text: this.maskAddressToAreaCity(booking.address_text),
             offered_price_pkr: Number(booking.offered_price_pkr),
+            photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
             lat: null,
             lng: null,
             distance_km: booking.distance_km === null ? null : Number(booking.distance_km),
@@ -433,7 +438,9 @@ let BookingsService = class BookingsService {
             throw new ForbiddenException('Only customers and providers can view their bookings.');
         }
         const result = await this.database.query(`SELECT b.id, b.customer_id, b.provider_id, b.target_provider_id,
-              b.delivery_mode, b.city, b.booking_details, b.category_id,
+              b.delivery_mode, b.city, b.booking_details,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls,
+              b.category_id,
               category.name_en AS category_name, b.pricing_mode, b.status,
               ST_Y(b.pickup_location::geometry) AS pickup_lat,
               ST_X(b.pickup_location::geometry) AS pickup_lng,
@@ -532,6 +539,9 @@ let BookingsService = class BookingsService {
                 title_ur: 'پرووائیڈر کی نئی قیمت',
                 body_en: 'A provider sent a price quote for your booking.',
                 body_ur: 'پرووائیڈر نے آپ کی بکنگ کے لیے قیمت بھیجی ہے۔',
+                type: 'COUNTER_OFFER',
+                event_key: `booking-quote:${booking.id}:${savedQuote.quoted_price_pkr}`,
+                booking_id: booking.id,
             });
             return {
                 ...savedQuote,
@@ -866,6 +876,7 @@ let BookingsService = class BookingsService {
             pickup_lat: isUnacceptedProviderView ? null : booking.pickup_lat,
             pickup_lng: isUnacceptedProviderView ? null : booking.pickup_lng,
             offered_price_pkr: Number(booking.offered_price_pkr),
+            photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
             agreed_price_pkr: booking.agreed_price_pkr === null
                 ? null
                 : Number(booking.agreed_price_pkr),

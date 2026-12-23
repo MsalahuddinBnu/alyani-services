@@ -80,6 +80,7 @@ interface AvailableBookingRow extends QueryResultRow {
   delivery_mode: string | null;
   is_direct_request: boolean;
   booking_details: Record<string, unknown> | null;
+  photo_urls?: string[];
   address_text: string;
   description: string;
   offered_price_pkr: string;
@@ -97,6 +98,7 @@ interface MobileBookingRow extends QueryResultRow {
   delivery_mode: string | null;
   city: string | null;
   booking_details: Record<string, unknown> | null;
+  photo_urls?: string[];
   category_id: number;
   category_name: string;
   pricing_mode: PricingMode;
@@ -211,7 +213,8 @@ export class BookingsService {
       `INSERT INTO public.bookings (
          customer_id, category_id, pricing_mode, status, pickup_location,
          address_text, description, offered_price_pkr, agreed_price_pkr,
-         city, target_provider_id, delivery_mode, broadcasted_at, booking_details
+         city, target_provider_id, delivery_mode, broadcasted_at, booking_details,
+         photo_urls
        )
        VALUES (
          $1::uuid, $2::int, $3::text, $4::text,
@@ -227,11 +230,11 @@ export class BookingsService {
          $7::text, $8::text, $9::numeric, NULL,
          $10::text, $11::uuid, $12::text,
          CASE WHEN $12::text = 'broadcast' THEN NOW() ELSE NULL END,
-         $13::jsonb
+         $13::jsonb, $14::text[]
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
                  agreed_price_pkr, city, delivery_mode, target_provider_id,
-                 booking_details, created_at`,
+                 booking_details, created_at, photo_urls`,
       [
         user.id,
         category.id,
@@ -246,6 +249,7 @@ export class BookingsService {
         targetProviderId,
         deliveryMode,
         JSON.stringify(sanitizedDetails),
+        request.photo_urls ?? [],
       ],
     );
     const booking = result.rows[0];
@@ -356,6 +360,7 @@ export class BookingsService {
     return {
       ...booking,
       offered_price_pkr: Number(booking.offered_price_pkr),
+      photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
       agreed_price_pkr: null,
       base_visit_fee_pkr: Number(category.base_visit_fee_pkr),
     };
@@ -621,6 +626,7 @@ export class BookingsService {
               b.city, b.delivery_mode,
               (b.target_provider_id = $1::uuid) AS is_direct_request,
               b.booking_details,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls,
               b.address_text, b.description, b.offered_price_pkr,
               ST_Y(b.pickup_location::geometry) AS lat,
               ST_X(b.pickup_location::geometry) AS lng,
@@ -681,6 +687,7 @@ export class BookingsService {
       // Anti-bypass: hide exact street address and GPS coordinates until accepted
       address_text: this.maskAddressToAreaCity(booking.address_text),
       offered_price_pkr: Number(booking.offered_price_pkr),
+      photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
       lat: null,
       lng: null,
       distance_km:
@@ -697,7 +704,9 @@ export class BookingsService {
 
     const result = await this.database.query<MobileBookingRow>(
       `SELECT b.id, b.customer_id, b.provider_id, b.target_provider_id,
-              b.delivery_mode, b.city, b.booking_details, b.category_id,
+              b.delivery_mode, b.city, b.booking_details,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls,
+              b.category_id,
               category.name_en AS category_name, b.pricing_mode, b.status,
               ST_Y(b.pickup_location::geometry) AS pickup_lat,
               ST_X(b.pickup_location::geometry) AS pickup_lng,
@@ -1296,6 +1305,7 @@ export class BookingsService {
       pickup_lat: isUnacceptedProviderView ? null : booking.pickup_lat,
       pickup_lng: isUnacceptedProviderView ? null : booking.pickup_lng,
       offered_price_pkr: Number(booking.offered_price_pkr),
+      photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
       agreed_price_pkr:
         booking.agreed_price_pkr === null
           ? null

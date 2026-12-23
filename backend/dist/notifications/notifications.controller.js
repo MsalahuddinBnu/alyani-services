@@ -23,6 +23,12 @@ let NotificationsController = class NotificationsController {
     getForUser(user) {
         return this.notifications.getForUser(user.id);
     }
+    getUnreadCount(user) {
+        return this.notifications.getUnreadCount(user.id);
+    }
+    markBookingNotificationsRead(user, bookingId) {
+        return this.notifications.markBookingRead(user.id, bookingId);
+    }
     markRead(user, notificationId) {
         return this.notifications.markRead(user.id, notificationId);
     }
@@ -43,6 +49,21 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], NotificationsController.prototype, "getForUser", null);
+__decorate([
+    Get('unread-count'),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "getUnreadCount", null);
+__decorate([
+    Patch('bookings/:bookingId/read'),
+    __param(0, CurrentUser()),
+    __param(1, Param('bookingId', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "markBookingNotificationsRead", null);
 __decorate([
     Patch(':id/read'),
     __param(0, CurrentUser()),

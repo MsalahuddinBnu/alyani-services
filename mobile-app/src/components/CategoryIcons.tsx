@@ -23,10 +23,10 @@ const CATEGORY_TONES: Record<string, IconTone> = {
 };
 
 const TONE_CLASSES: Record<IconTone, string> = {
-  teal: "border-[#00F5D4]/25 bg-[#00F5D4]/[0.11] text-[#00F5D4] shadow-inner shadow-[#00F5D4]/10 group-hover:border-[#00F5D4]/55 group-hover:bg-[#00F5D4]/[0.18]",
-  sky: "border-[#38BDF8]/25 bg-[#38BDF8]/[0.11] text-[#38BDF8] shadow-inner shadow-[#38BDF8]/10 group-hover:border-[#38BDF8]/55 group-hover:bg-[#38BDF8]/[0.18]",
+  teal: "border-[#6366F1]/30 bg-[#4F46E5]/[0.14] text-[#818CF8] shadow-inner shadow-[#4F46E5]/15 group-hover:border-[#818CF8]/60 group-hover:bg-[#4F46E5]/[0.22]",
+  sky: "border-[#3B82F6]/30 bg-[#3B82F6]/[0.13] text-[#93C5FD] shadow-inner shadow-[#3B82F6]/15 group-hover:border-[#60A5FA]/60 group-hover:bg-[#3B82F6]/[0.22]",
   purple:
-    "border-[#A78BFA]/25 bg-[#A78BFA]/[0.11] text-[#A78BFA] shadow-inner shadow-[#A78BFA]/10 group-hover:border-[#A78BFA]/55 group-hover:bg-[#A78BFA]/[0.18]",
+    "border-[#7C3AED]/30 bg-[#7C3AED]/[0.14] text-[#C4B5FD] shadow-inner shadow-[#7C3AED]/15 group-hover:border-[#A78BFA]/60 group-hover:bg-[#7C3AED]/[0.22]",
 };
 
 function resolveCategoryTone(slug: string): IconTone {

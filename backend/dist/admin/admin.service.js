@@ -47,7 +47,15 @@ let AdminService = class AdminService {
                 AS commission_block_limit_pkr_override,
               profile.commission_block_limit_picked_count
                 AS commission_block_limit_picked_count_override,
-              profile.is_verified, profile.is_locked, profile.is_online
+              ARRAY(
+                SELECT provider_service.category_id
+                FROM public.provider_services AS provider_service
+                WHERE provider_service.provider_id = profile.user_id
+                ORDER BY provider_service.category_id ASC
+              ) AS category_ids,
+              profile.is_verified, profile.is_locked, profile.is_online,
+              COALESCE(profile.portfolio_photo_urls, '{}'::text[])
+                AS portfolio_photo_urls
        FROM public.provider_profiles AS profile
        JOIN public.users AS users ON users.id = profile.user_id
        CROSS JOIN public.platform_commission_settings AS settings
@@ -62,6 +70,9 @@ let AdminService = class AdminService {
             commission_block_limit_pkr_override: provider.commission_block_limit_pkr_override === null
                 ? null
                 : Number(provider.commission_block_limit_pkr_override),
+            portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+                ? provider.portfolio_photo_urls
+                : [],
         }));
     }
     async getBookings() {
@@ -69,7 +80,8 @@ let AdminService = class AdminService {
               b.status, b.address_text, customer.full_name AS customer_name,
               provider.full_name AS provider_name, b.offered_price_pkr,
               b.quoted_price_pkr, b.agreed_price_pkr, b.created_at,
-              b.completed_at
+              b.completed_at,
+              COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls
        FROM public.bookings AS b
        JOIN public.service_categories AS category ON category.id = b.category_id
        JOIN public.users AS customer ON customer.id = b.customer_id
@@ -87,10 +99,91 @@ let AdminService = class AdminService {
             agreed_price_pkr: booking.agreed_price_pkr === null
                 ? null
                 : Number(booking.agreed_price_pkr),
+            photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
         }));
+    }
+    async deleteBookings(bookingIds, adminUserId) {
+        return this.database.transaction(async (client) => {
+            for (const bookingId of bookingIds) {
+                const bookingResult = await client.query(`SELECT b.id, to_jsonb(b) - 'photo_urls' AS booking_snapshot
+           FROM public.bookings AS b
+           WHERE b.id = $1
+           FOR UPDATE`, [bookingId]);
+                const booking = bookingResult.rows[0];
+                if (!booking) {
+                    throw new NotFoundException(`Booking ${bookingId} was not found.`);
+                }
+                const financialRecords = await client.query(`SELECT id
+           FROM public.wallet_ledger
+           WHERE booking_id = $1
+           LIMIT 1`, [bookingId]);
+                if (financialRecords.rows.length > 0) {
+                    throw new ConflictException(`Booking ${bookingId} has financial records and cannot be deleted.`);
+                }
+                await client.query(`INSERT INTO public.admin_booking_deletion_audit (
+             booking_id, admin_user_id, booking_snapshot
+           )
+           VALUES ($1, $2, $3::jsonb)`, [bookingId, adminUserId, JSON.stringify(booking.booking_snapshot)]);
+                await client.query(`UPDATE public.kyc_and_disputes
+           SET booking_id = NULL
+           WHERE booking_id = $1`, [bookingId]);
+                await client.query(`DELETE FROM public.booking_bids WHERE booking_id = $1`, [bookingId]);
+                await client.query(`DELETE FROM public.messages WHERE booking_id = $1`, [bookingId]);
+                await client.query(`DELETE FROM public.booking_provider_requests WHERE booking_id = $1`, [bookingId]);
+                await client.query(`DELETE FROM public.bookings WHERE id = $1`, [bookingId]);
+            }
+            return { success: true, deleted_count: bookingIds.length };
+        });
     }
     settleProvider(userId, payment) {
         return this.walletService.settleProvider(userId, payment);
+    }
+    settleAndUnlockProvider(userId, payment) {
+        return this.walletService.settleAndUnlockProvider(userId, payment);
+    }
+    async setProviderLock(userId, isLocked) {
+        const result = await this.database.query(`UPDATE public.provider_profiles
+       SET is_locked = $2,
+           is_online = CASE WHEN $2 THEN FALSE ELSE is_online END,
+           updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING user_id, is_locked, is_online, wallet_balance_pkr,
+                 picked_customers_count`, [userId, isLocked]);
+        const profile = result.rows[0];
+        if (!profile) {
+            throw new NotFoundException('Provider profile was not found.');
+        }
+        return {
+            ...profile,
+            wallet_balance_pkr: Number(profile.wallet_balance_pkr),
+        };
+    }
+    async updateProviderSkills(userId, categoryIds) {
+        if (categoryIds.length < 1 ||
+            categoryIds.length > 2 ||
+            new Set(categoryIds).size !== categoryIds.length) {
+            throw new BadRequestException('Choose one or two distinct primary service skills.');
+        }
+        return this.database.transaction(async (client) => {
+            const provider = await client.query(`SELECT user_id, is_locked, is_online, wallet_balance_pkr,
+                picked_customers_count
+         FROM public.provider_profiles
+         WHERE user_id = $1
+         FOR UPDATE`, [userId]);
+            if (!provider.rows[0]) {
+                throw new NotFoundException('Provider profile was not found.');
+            }
+            const categories = await client.query(`SELECT id
+         FROM public.service_categories
+         WHERE id = ANY($1::int[]) AND is_active = TRUE`, [categoryIds]);
+            if (categories.rowCount !== categoryIds.length) {
+                throw new BadRequestException('All selected skills must be active service categories.');
+            }
+            await client.query(`DELETE FROM public.provider_services WHERE provider_id = $1`, [userId]);
+            await client.query(`INSERT INTO public.provider_services (provider_id, category_id)
+         SELECT $1, unnest($2::int[])`, [userId, categoryIds]);
+            return { user_id: userId, category_ids: categoryIds };
+        });
     }
     async updateCategoryCommission(categoryId, update) {
         if (update.commission_rate_pct === undefined &&
@@ -329,14 +422,18 @@ let AdminService = class AdminService {
                 ? {
                     title_en: 'Account Approved!',
                     title_ur: 'اکاؤنٹ منظور ہو گیا',
-                    body_en: 'Your provider account is verified and ready to receive jobs.',
+                    body_en: 'You can now go online and accept jobs.',
                     body_ur: 'آپ کا پرووائیڈر اکاؤنٹ تصدیق ہو گیا ہے اور کام وصول کرنے کے لیے تیار ہے۔',
+                    type: 'KYC_APPROVED',
+                    event_key: `kyc-review:${record.id}:approved`,
                 }
                 : {
                     title_en: 'KYC Review Update',
                     title_ur: 'شناختی تصدیق کا فیصلہ',
                     body_en: 'Your CNIC details were not approved. Review the admin notes and resubmit.',
                     body_ur: 'آپ کے شناختی کارڈ کی تفصیلات منظور نہیں ہوئیں۔ ایڈمن کے نوٹس دیکھ کر دوبارہ جمع کروائیں۔',
+                    type: 'KYC_REJECTED',
+                    event_key: `kyc-review:${record.id}:rejected`,
                 });
             return {
                 is_verified: approved,

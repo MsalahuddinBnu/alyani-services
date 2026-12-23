@@ -6,6 +6,13 @@ export declare class NotificationsController {
     private readonly notifications;
     constructor(notifications: NotificationsService);
     getForUser(user: AuthenticatedUser): Promise<import("./notifications.types.js").UserNotification[]>;
+    getUnreadCount(user: AuthenticatedUser): Promise<{
+        unread_count: number;
+    }>;
+    markBookingNotificationsRead(user: AuthenticatedUser, bookingId: string): Promise<{
+        updated: number;
+        unread_count: number;
+    }>;
     markRead(user: AuthenticatedUser, notificationId: string): Promise<import("./notifications.types.js").UserNotification>;
     markAllRead(user: AuthenticatedUser): Promise<{
         updated: number;

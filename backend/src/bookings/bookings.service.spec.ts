@@ -158,6 +158,7 @@ describe('BookingsService acceptance commission', () => {
         null,
         'broadcast',
         '{}',
+        [],
       ],
     );
   });
@@ -635,5 +636,74 @@ describe('BookingsService acceptance commission', () => {
       '($5::text IS NOT NULL AND LOWER(TRIM(pp.city)) = LOWER(TRIM($5::text)))',
     );
     expect(broadcastEligibleSql).not.toContain('$5::varchar');
+  });
+
+  it('returns job photo_urls on findAvailable and validates up to 3 JPEG photos in CreateBookingDto', async () => {
+    const { plainToInstance } = await import('class-transformer');
+    const { validate } = await import('class-validator');
+    const { CreateBookingDto } = await import('./dto/create-booking.dto.js');
+
+    const jpegDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const validDto = plainToInstance(CreateBookingDto, {
+      category_id: 1,
+      address_text: 'Johar Town, Lahore',
+      offered_price_pkr: 1000,
+      photo_urls: [jpegDataUrl, jpegDataUrl, jpegDataUrl],
+    });
+    expect(await validate(validDto)).toHaveLength(0);
+
+    const tooManyDto = plainToInstance(CreateBookingDto, {
+      category_id: 1,
+      address_text: 'Johar Town, Lahore',
+      offered_price_pkr: 1000,
+      photo_urls: [jpegDataUrl, jpegDataUrl, jpegDataUrl, jpegDataUrl],
+    });
+    expect((await validate(tooManyDto)).length).toBeGreaterThan(0);
+
+    const wrongMimeDto = plainToInstance(CreateBookingDto, {
+      category_id: 1,
+      address_text: 'Johar Town, Lahore',
+      offered_price_pkr: 1000,
+      photo_urls: ['data:image/png;base64,iVBORw0KGgo='],
+    });
+    expect((await validate(wrongMimeDto)).length).toBeGreaterThan(0);
+
+    const database = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'job-photo-1',
+              category_id: 1,
+              category_slug: 'electrician',
+              category_name: 'Electrician',
+              pricing_mode: 'fixed_visit',
+              status: 'searching',
+              city: 'Lahore',
+              delivery_mode: 'broadcast',
+              is_direct_request: false,
+              booking_details: null,
+              photo_urls: [jpegDataUrl],
+              address_text: 'Johar Town, Lahore',
+              description: 'Breaker sparking',
+              offered_price_pkr: '1200.00',
+              lat: null,
+              lng: null,
+              distance_km: null,
+              created_at: new Date(),
+            },
+          ],
+        }),
+    };
+    const service = new BookingsService(
+      database as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    const jobs = await service.findAvailable(provider);
+    expect(jobs[0]?.photo_urls).toEqual([jpegDataUrl]);
   });
 });

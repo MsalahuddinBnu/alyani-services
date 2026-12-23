@@ -28,6 +28,7 @@ interface ProviderOnboardingStatusRow extends QueryResultRow {
 interface ProviderStatusRow extends QueryResultRow {
   is_online: boolean;
   city: string | null;
+  portfolio_photo_urls?: string[];
   lat: number | null;
   lng: number | null;
 }
@@ -38,6 +39,7 @@ interface ProviderDashboardRow extends QueryResultRow {
   is_locked: boolean;
   onboarding_complete: boolean;
   city: string | null;
+  portfolio_photo_urls?: string[];
   lat: number | null;
   lng: number | null;
 }
@@ -59,6 +61,7 @@ interface NearbyProviderRow extends QueryResultRow {
   rating_avg: string;
   total_jobs: number;
   completed_jobs_count: number;
+  portfolio_photo_urls?: string[];
   distance_km: number | null;
 }
 
@@ -83,6 +86,7 @@ export class ProvidersService {
     const [profileResult, categoryResult] = await Promise.all([
       this.database.query<ProviderDashboardRow>(
         `SELECT is_online, is_verified, is_locked, onboarding_complete, city,
+                COALESCE(portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
                 ST_Y(current_location::geometry) AS lat,
                 ST_X(current_location::geometry) AS lng
          FROM public.provider_profiles
@@ -108,6 +112,9 @@ export class ProvidersService {
       is_locked: profile.is_locked,
       onboarding_complete: profile.onboarding_complete,
       city: profile.city,
+      portfolio_photo_urls: Array.isArray(profile.portfolio_photo_urls)
+        ? profile.portfolio_photo_urls
+        : [],
       current_location:
         profile.lat === null || profile.lng === null
           ? null
@@ -121,7 +128,9 @@ export class ProvidersService {
     onboarding: ProviderOnboardingDto,
   ) {
     this.assertProvider(user);
-    const phone = onboarding.phone.trim();
+    const phone = onboarding.phone.startsWith('03')
+      ? `+92${onboarding.phone.slice(1)}`
+      : onboarding.phone.trim();
     const fullName = onboarding.full_name.trim();
     const city = onboarding.city.trim();
     const cnicNumber = onboarding.cnic_number;
@@ -231,13 +240,14 @@ export class ProvidersService {
 
         const profileResult = await client.query<ProviderDashboardRow>(
           `UPDATE public.provider_profiles
-           SET city = $2, cnic_number = $3, onboarding_complete = TRUE,
+           SET city = $2, cnic_number = $3,
+               portfolio_photo_urls = $4, onboarding_complete = TRUE,
                is_verified = FALSE, is_online = FALSE, updated_at = NOW()
            WHERE user_id = $1
            RETURNING is_online, is_verified, is_locked, onboarding_complete,
                      city, NULL::double precision AS lat,
                      NULL::double precision AS lng`,
-          [user.id, city, cnicNumber],
+          [user.id, city, cnicNumber, onboarding.portfolio_photo_urls ?? []],
         );
         if (!profileResult.rows[0]) {
           throw new NotFoundException('Provider profile was not found.');
@@ -475,6 +485,7 @@ export class ProvidersService {
                       AND b.status = 'completed'
                   )
                 ) AS completed_jobs_count,
+                COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
                 CASE
                   WHEN pp.current_location IS NOT NULL THEN
                     ST_Distance(
@@ -531,6 +542,9 @@ export class ProvidersService {
         completed_jobs_count: Number(
           provider.completed_jobs_count ?? provider.total_jobs ?? 0,
         ),
+        portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+          ? provider.portfolio_photo_urls
+          : [],
         distance_km:
           provider.distance_km === null ? null : Number(provider.distance_km),
       }));
@@ -553,6 +567,7 @@ export class ProvidersService {
                     AND b.status = 'completed'
                 )
               ) AS completed_jobs_count,
+              COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
               NULL::double precision AS distance_km
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
@@ -580,6 +595,9 @@ export class ProvidersService {
       completed_jobs_count: Number(
         provider.completed_jobs_count ?? provider.total_jobs ?? 0,
       ),
+      portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+        ? provider.portfolio_photo_urls
+        : [],
       distance_km: null,
     }));
   }

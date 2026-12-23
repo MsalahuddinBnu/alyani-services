@@ -1,5 +1,6 @@
 import {
   Body,
+  Delete,
   Controller,
   Get,
   Param,
@@ -19,6 +20,9 @@ import { UpdateProviderCommissionLimitsDto } from './dto/update-provider-commiss
 import { SetProviderLockDto } from './dto/set-provider-lock.dto.js';
 import { UpdateProviderSkillsDto } from './dto/update-provider-skills.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import type { AuthenticatedUser } from '../auth/auth.types.js';
+import { DeleteBookingsDto } from './dto/delete-bookings.dto.js';
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, AdminOnlyGuard)
@@ -38,6 +42,22 @@ export class AdminController {
   @Get('bookings')
   getBookings() {
     return this.adminService.getBookings();
+  }
+
+  @Post('bookings/delete')
+  deleteBookings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() request: DeleteBookingsDto,
+  ) {
+    return this.adminService.deleteBookings(request.booking_ids, user.id);
+  }
+
+  @Delete('bookings/:bookingId')
+  deleteBooking(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.adminService.deleteBookings([bookingId], user.id);
   }
 
   @Get('commission-settings')

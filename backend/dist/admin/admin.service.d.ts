@@ -37,9 +37,11 @@ export declare class AdminService {
         wallet_balance_pkr: number;
         commission_block_limit_pkr: number | null;
         commission_block_limit_pkr_override: number | null;
+        portfolio_photo_urls: string[];
         user_id: string;
         full_name: string;
         phone: string | null;
+        category_ids: number[];
         picked_customers_count: number;
         commission_block_limit_picked_count: number | null;
         commission_block_limit_picked_count_override: number | null;
@@ -51,6 +53,7 @@ export declare class AdminService {
         offered_price_pkr: number | null;
         quoted_price_pkr: number | null;
         agreed_price_pkr: number | null;
+        photo_urls: string[];
         id: string;
         category_name: string;
         pricing_mode: string;
@@ -61,6 +64,10 @@ export declare class AdminService {
         created_at: Date;
         completed_at: Date | null;
     }[]>;
+    deleteBookings(bookingIds: string[], adminUserId: string): Promise<{
+        success: boolean;
+        deleted_count: number;
+    }>;
     settleProvider(userId: string, payment: SettleWalletDto): Promise<{
         wallet_balance_pkr: number;
         picked_customers_count: number;
@@ -77,6 +84,34 @@ export declare class AdminService {
             payment_method: import("../wallet/dto/settle-wallet.dto.js").SettlementMethod | null;
             created_at: Date;
         };
+    }>;
+    settleAndUnlockProvider(userId: string, payment: SettleWalletDto): Promise<{
+        wallet_balance_pkr: number;
+        picked_customers_count: number;
+        commission_block_limit_pkr: number | null;
+        commission_block_limit_picked_count: number | null;
+        is_locked: boolean;
+        is_online: boolean;
+        ledger_entry: {
+            amount_pkr: number;
+            id: string;
+            booking_id: string | null;
+            entry_type: string;
+            payment_reference: string | null;
+            payment_method: import("../wallet/dto/settle-wallet.dto.js").SettlementMethod | null;
+            created_at: Date;
+        };
+    }>;
+    setProviderLock(userId: string, isLocked: boolean): Promise<{
+        wallet_balance_pkr: number;
+        user_id: string;
+        is_locked: boolean;
+        is_online: boolean;
+        picked_customers_count: number;
+    }>;
+    updateProviderSkills(userId: string, categoryIds: number[]): Promise<{
+        user_id: string;
+        category_ids: number[];
     }>;
     updateCategoryCommission(categoryId: number, update: UpdateCategoryCommissionDto): Promise<{
         commission_rate_pct: number;

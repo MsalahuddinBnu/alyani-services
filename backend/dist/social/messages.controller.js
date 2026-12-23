@@ -26,6 +26,9 @@ let MessagesController = class MessagesController {
     getMessages(user, bookingId) {
         return this.socialService.getMessages(user, bookingId);
     }
+    markSeen(user, bookingId) {
+        return this.socialService.markConversationSeen(user, bookingId);
+    }
 };
 __decorate([
     Post(),
@@ -44,10 +47,40 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], MessagesController.prototype, "getMessages", null);
+__decorate([
+    Post('seen'),
+    __param(0, CurrentUser()),
+    __param(1, Param('bookingId', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], MessagesController.prototype, "markSeen", null);
 MessagesController = __decorate([
     Controller('bookings/:bookingId/messages'),
     UseGuards(JwtAuthGuard),
     __metadata("design:paramtypes", [SocialService])
 ], MessagesController);
 export { MessagesController };
+let ChatReceiptsController = class ChatReceiptsController {
+    socialService;
+    constructor(socialService) {
+        this.socialService = socialService;
+    }
+    getUnreadCount(user) {
+        return this.socialService.getUnreadChatCount(user);
+    }
+};
+__decorate([
+    Get('unread-count'),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], ChatReceiptsController.prototype, "getUnreadCount", null);
+ChatReceiptsController = __decorate([
+    Controller('chat'),
+    UseGuards(JwtAuthGuard),
+    __metadata("design:paramtypes", [SocialService])
+], ChatReceiptsController);
+export { ChatReceiptsController };
 //# sourceMappingURL=messages.controller.js.map

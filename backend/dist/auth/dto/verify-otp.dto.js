@@ -17,7 +17,7 @@ export class VerifyOtpDto {
 }
 __decorate([
     IsString(),
-    Matches(/^\+?[1-9]\d{6,14}$/),
+    Matches(/^(?:03\d{9}|\+923\d{9})$/),
     __metadata("design:type", String)
 ], VerifyOtpDto.prototype, "phone", void 0);
 __decorate([

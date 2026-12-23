@@ -28,6 +28,7 @@ let ProvidersService = class ProvidersService {
         this.assertProvider(user);
         const [profileResult, categoryResult] = await Promise.all([
             this.database.query(`SELECT is_online, is_verified, is_locked, onboarding_complete, city,
+                COALESCE(portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
                 ST_Y(current_location::geometry) AS lat,
                 ST_X(current_location::geometry) AS lng
          FROM public.provider_profiles
@@ -47,6 +48,9 @@ let ProvidersService = class ProvidersService {
             is_locked: profile.is_locked,
             onboarding_complete: profile.onboarding_complete,
             city: profile.city,
+            portfolio_photo_urls: Array.isArray(profile.portfolio_photo_urls)
+                ? profile.portfolio_photo_urls
+                : [],
             current_location: profile.lat === null || profile.lng === null
                 ? null
                 : { lat: Number(profile.lat), lng: Number(profile.lng) },
@@ -55,18 +59,52 @@ let ProvidersService = class ProvidersService {
     }
     async completeOnboarding(user, onboarding) {
         this.assertProvider(user);
-        const phone = onboarding.phone.trim();
+        const phone = onboarding.phone.startsWith('03')
+            ? `+92${onboarding.phone.slice(1)}`
+            : onboarding.phone.trim();
         const fullName = onboarding.full_name.trim();
         const city = onboarding.city.trim();
         const cnicNumber = onboarding.cnic_number;
         if (fullName.length < 2 || city.length < 2) {
             throw new BadRequestException('Full name and city must each contain at least two non-space characters.');
         }
+        if (onboarding.category_ids !== undefined &&
+            onboarding.category_id !== undefined) {
+            throw new BadRequestException('Provide category_ids or the legacy category_id, not both.');
+        }
+        const categoryIds = onboarding.category_ids ??
+            (onboarding.category_id === undefined ? [] : [onboarding.category_id]);
+        if (categoryIds.length < 1 ||
+            categoryIds.length > 2 ||
+            new Set(categoryIds).size !== categoryIds.length) {
+            throw new BadRequestException('Choose one or two distinct primary service skills.');
+        }
         try {
             return await this.database.transaction(async (client) => {
-                const categoryResult = await client.query(`SELECT id FROM public.service_categories WHERE id = $1`, [onboarding.category_id]);
-                if (!categoryResult.rows[0]) {
-                    throw new BadRequestException('Select a valid service category.');
+                const onboardingStatusResult = await client.query(`SELECT onboarding_complete, is_verified
+             FROM public.provider_profiles
+             WHERE user_id = $1
+             FOR UPDATE`, [user.id]);
+                const onboardingStatus = onboardingStatusResult.rows[0];
+                if (!onboardingStatus) {
+                    throw new NotFoundException('Provider profile was not found.');
+                }
+                const existingKyc = await client.query(`SELECT id
+           FROM public.kyc_and_disputes
+           WHERE user_id = $1
+             AND record_type = 'kyc_doc'
+             AND status IN ('pending', 'approved', 'rejected')
+           LIMIT 1`, [user.id]);
+                if (onboardingStatus.onboarding_complete ||
+                    onboardingStatus.is_verified ||
+                    existingKyc.rows.length > 0) {
+                    throw new ConflictException('Provider onboarding and service skills are locked after KYC submission.');
+                }
+                const categoryResult = await client.query(`SELECT id
+           FROM public.service_categories
+           WHERE id = ANY($1::int[]) AND is_active = TRUE`, [categoryIds]);
+                if (categoryResult.rowCount !== categoryIds.length) {
+                    throw new BadRequestException('All selected skills must be active service categories.');
                 }
                 const phoneOwner = await client.query(`SELECT id FROM public.users WHERE phone = $1 AND id <> $2`, [phone, user.id]);
                 if (phoneOwner.rows[0]) {
@@ -86,18 +124,19 @@ let ProvidersService = class ProvidersService {
                     throw new NotFoundException('Provider account was not found.');
                 }
                 const profileResult = await client.query(`UPDATE public.provider_profiles
-           SET city = $2, cnic_number = $3, onboarding_complete = TRUE,
+           SET city = $2, cnic_number = $3,
+               portfolio_photo_urls = $4, onboarding_complete = TRUE,
                is_verified = FALSE, is_online = FALSE, updated_at = NOW()
            WHERE user_id = $1
            RETURNING is_online, is_verified, is_locked, onboarding_complete,
                      city, NULL::double precision AS lat,
-                     NULL::double precision AS lng`, [user.id, city, cnicNumber]);
+                     NULL::double precision AS lng`, [user.id, city, cnicNumber, onboarding.portfolio_photo_urls ?? []]);
                 if (!profileResult.rows[0]) {
                     throw new NotFoundException('Provider profile was not found.');
                 }
                 await client.query(`DELETE FROM public.provider_services WHERE provider_id = $1`, [user.id]);
                 await client.query(`INSERT INTO public.provider_services (provider_id, category_id)
-           VALUES ($1, $2)`, [user.id, onboarding.category_id]);
+           SELECT $1, unnest($2::int[])`, [user.id, categoryIds]);
                 await client.query(`UPDATE public.kyc_and_disputes
            SET status = 'superseded'
            WHERE user_id = $1 AND record_type = 'kyc_doc' AND status = 'pending'`, [user.id]);
@@ -140,8 +179,20 @@ let ProvidersService = class ProvidersService {
             throw new BadRequestException('At least one provider status field is required.');
         }
         return this.database.transaction(async (client) => {
-            const profileResult = await client.query(`SELECT is_locked, is_verified FROM public.provider_profiles
-         WHERE user_id = $1 FOR UPDATE`, [user.id]);
+            const profileResult = await client.query(`SELECT profile.is_locked, profile.is_verified,
+                (
+                  profile.is_verified
+                  OR EXISTS (
+                    SELECT 1
+                    FROM public.kyc_and_disputes AS kyc
+                    WHERE kyc.user_id = profile.user_id
+                      AND kyc.record_type = 'kyc_doc'
+                      AND kyc.status IN ('pending', 'approved', 'rejected')
+                  )
+                ) AS skills_locked
+         FROM public.provider_profiles AS profile
+         WHERE profile.user_id = $1
+         FOR UPDATE`, [user.id]);
             const profile = profileResult.rows[0];
             if (!profile) {
                 throw new NotFoundException('Provider profile was not found.');
@@ -153,7 +204,25 @@ let ProvidersService = class ProvidersService {
                 throw new ForbiddenException('Providers must be approved before going online.');
             }
             const categoryIds = update.category_ids;
-            if (categoryIds !== undefined && categoryIds.length > 0) {
+            if (categoryIds !== undefined &&
+                (categoryIds.length < 1 ||
+                    categoryIds.length > 2 ||
+                    new Set(categoryIds).size !== categoryIds.length)) {
+                throw new BadRequestException('Choose one or two distinct primary service skills.');
+            }
+            if (categoryIds !== undefined && profile.skills_locked) {
+                const currentCategories = await client.query(`SELECT category_id AS id
+           FROM public.provider_services
+           WHERE provider_id = $1
+           ORDER BY category_id ASC`, [user.id]);
+                const currentIds = currentCategories.rows.map((category) => category.id);
+                const requestedIds = [...categoryIds].sort((a, b) => a - b);
+                if (currentIds.length !== requestedIds.length ||
+                    currentIds.some((id, index) => id !== requestedIds[index])) {
+                    throw new ForbiddenException('Service skills are locked after KYC submission; request an admin change.');
+                }
+            }
+            else if (categoryIds !== undefined) {
                 const categories = await client.query(`SELECT id FROM public.service_categories
            WHERE id = ANY($1::int[])`, [categoryIds]);
                 if (categories.rowCount !== categoryIds.length) {
@@ -186,7 +255,7 @@ let ProvidersService = class ProvidersService {
             if (!status) {
                 throw new NotFoundException('Provider profile was not found.');
             }
-            if (categoryIds !== undefined) {
+            if (categoryIds !== undefined && !profile.skills_locked) {
                 await client.query('DELETE FROM public.provider_services WHERE provider_id = $1', [user.id]);
                 if (categoryIds.length > 0) {
                     await client.query(`INSERT INTO public.provider_services (provider_id, category_id)
@@ -231,6 +300,7 @@ let ProvidersService = class ProvidersService {
                       AND b.status = 'completed'
                   )
                 ) AS completed_jobs_count,
+                COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
                 CASE
                   WHEN pp.current_location IS NOT NULL THEN
                     ST_Distance(
@@ -282,6 +352,9 @@ let ProvidersService = class ProvidersService {
                 rating_avg: Number(provider.rating_avg),
                 total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
                 completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+                portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+                    ? provider.portfolio_photo_urls
+                    : [],
                 distance_km: provider.distance_km === null ? null : Number(provider.distance_km),
             }));
         }
@@ -301,6 +374,7 @@ let ProvidersService = class ProvidersService {
                     AND b.status = 'completed'
                 )
               ) AS completed_jobs_count,
+              COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
               NULL::double precision AS distance_km
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
@@ -323,6 +397,9 @@ let ProvidersService = class ProvidersService {
             rating_avg: Number(provider.rating_avg),
             total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
             completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+            portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+                ? provider.portfolio_photo_urls
+                : [],
             distance_km: null,
         }));
     }

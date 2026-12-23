@@ -8,7 +8,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateIf, } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Matches, Min, MinLength, ValidateIf, } from 'class-validator';
 export class CreateBookingDto {
     category_id;
     lat;
@@ -16,6 +16,7 @@ export class CreateBookingDto {
     city;
     address_text;
     description;
+    photo_urls;
     booking_details;
     delivery_mode;
     target_provider_id;
@@ -61,6 +62,17 @@ __decorate([
     MaxLength(5000),
     __metadata("design:type", String)
 ], CreateBookingDto.prototype, "description", void 0);
+__decorate([
+    IsOptional(),
+    IsArray(),
+    ArrayMaxSize(3),
+    IsString({ each: true }),
+    MaxLength(1_400_000, { each: true }),
+    Matches(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/, {
+        each: true,
+    }),
+    __metadata("design:type", Array)
+], CreateBookingDto.prototype, "photo_urls", void 0);
 __decorate([
     IsOptional(),
     IsObject(),

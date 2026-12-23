@@ -40,12 +40,22 @@ export declare class AuthService {
     private readonly isDevAuthBypassEnabled;
     private readonly allowedOtpPhones;
     private readonly vapidPublicKey;
+    private readonly smtpHost;
+    private readonly smtpPort;
+    private readonly smtpUser;
+    private readonly smtpPass;
+    private readonly smtpFrom;
+    private readonly smtpSecure;
+    private emailTransport;
     constructor(database: DatabaseService, jwtService: JwtService, googleTokenVerifier: GoogleTokenVerifier, configService: ConfigService);
     getOptions(): {
         dev_auth_bypass: boolean;
         web_push_public_key: string | null;
     };
-    registerWithEmail(request: EmailRegisterDto, userAgent?: string, clientIp?: string): Promise<AuthResponse>;
+    registerWithEmail(request: EmailRegisterDto, clientIp?: string): Promise<{
+        success: true;
+        message: string;
+    }>;
     loginWithEmail(request: EmailLoginDto, userAgent?: string, clientIp?: string): Promise<AuthResponse>;
     forgotPassword(request: ForgotPasswordDto, clientIp?: string): Promise<{
         success: true;
@@ -59,6 +69,16 @@ export declare class AuthService {
     verifyEmail(token: string): Promise<{
         success: boolean;
     }>;
+    requestEmailOtp(request: {
+        email: string;
+    }, clientIp?: string): Promise<{
+        success: true;
+        message: string;
+    }>;
+    verifyEmailOtp(request: {
+        email: string;
+        otp: string;
+    }, userAgent?: string): Promise<AuthResponse>;
     getSession(userId: string): Promise<{
         user: UserProfile;
         provider_onboarding_complete: boolean;
@@ -84,4 +104,9 @@ export declare class AuthService {
     private assertAdminOtpRole;
     private usesStatelessOtpBypass;
     private assertOtpDeliveryAvailable;
+    private assertEmailAllowed;
+    private getEmailTransport;
+    private sendEmailOtp;
+    private matchesOtpHash;
+    private normalizePakistanPhone;
 }

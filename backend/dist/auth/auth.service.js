@@ -10,6 +10,8 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException, } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { randomInt, timingSafeEqual } from 'node:crypto';
+import nodemailer from 'nodemailer';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from './auth.types.js';
 import { GoogleTokenVerifier } from './google-token-verifier.js';
@@ -20,6 +22,14 @@ const RESET_TOKEN_TTL_MINUTES = 30;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_ATTEMPTS = 8;
 const DEVELOPMENT_OTP = '123456';
+const EMAIL_OTP_TTL_MINUTES = 10;
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+    '10minutemail.com',
+    'guerrillamail.com',
+    'mailinator.com',
+    'tempmail.com',
+    'yopmail.com',
+]);
 let AuthService = class AuthService {
     database;
     jwtService;
@@ -32,6 +42,13 @@ let AuthService = class AuthService {
     isDevAuthBypassEnabled;
     allowedOtpPhones;
     vapidPublicKey;
+    smtpHost;
+    smtpPort;
+    smtpUser;
+    smtpPass;
+    smtpFrom;
+    smtpSecure;
+    emailTransport = null;
     constructor(database, jwtService, googleTokenVerifier, configService) {
         this.database = database;
         this.jwtService = jwtService;
@@ -51,9 +68,22 @@ let AuthService = class AuthService {
         this.allowedOtpPhones = new Set((configService.get('OTP_DEV_ALLOWED_PHONES') ?? '')
             .split(',')
             .map((phone) => phone.trim())
+            .map((phone) => this.normalizePakistanPhone(phone))
             .filter(Boolean));
         this.vapidPublicKey =
             configService.get('VAPID_PUBLIC_KEY')?.trim() || null;
+        this.smtpUser = configService.get('SMTP_USER')?.trim() || null;
+        this.smtpPass = configService.get('SMTP_PASS')?.trim() || null;
+        this.smtpHost =
+            configService.get('SMTP_HOST')?.trim() ||
+                (this.smtpUser && this.smtpPass ? 'smtp.gmail.com' : null);
+        const rawSmtpPort = configService.get('SMTP_PORT')?.trim();
+        this.smtpPort = rawSmtpPort ? Number(rawSmtpPort) : 587;
+        this.smtpFrom =
+            configService.get('SMTP_FROM')?.trim() || this.smtpUser;
+        this.smtpSecure =
+            configService.get('SMTP_SECURE')?.toLowerCase() === 'true' ||
+                this.smtpPort === 465;
     }
     getOptions() {
         return {
@@ -61,17 +91,19 @@ let AuthService = class AuthService {
             web_push_public_key: this.vapidPublicKey,
         };
     }
-    async registerWithEmail(request, userAgent, clientIp) {
+    async registerWithEmail(request, clientIp) {
         const email = request.email.trim().toLowerCase();
+        this.assertEmailAllowed(email);
         const fullName = request.full_name.trim();
         if (fullName.length < 2) {
             throw new BadRequestException('Full name must contain at least 2 characters.');
         }
         this.assertNotRateLimited(`register:${clientIp ?? 'unknown'}:${email}`);
+        this.getEmailTransport();
         const passwordHash = hashPassword(request.password);
-        const verificationToken = generateOpaqueToken(24);
-        const verificationTokenHash = hashOpaqueToken(verificationToken);
-        const user = await this.database.transaction(async (client) => {
+        const otp = randomInt(0, 1_000_000).toString().padStart(6, '0');
+        const otpHash = hashOpaqueToken(otp);
+        await this.database.transaction(async (client) => {
             const existing = await client.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active,
                 created_at, password_hash
          FROM public.users
@@ -82,26 +114,40 @@ let AuthService = class AuthService {
             }
             const inserted = await client.query(`INSERT INTO public.users (
            email, full_name, role, password_hash, email_verified,
-           email_verification_token_hash, email_verification_expires_at
+           email_otp_hash, email_otp_expires_at, email_otp_attempts
          )
-         VALUES ($1, $2, $3, $4, FALSE, $5, NOW() + INTERVAL '24 hours')
+         VALUES (
+           $1, $2, $3, $4, FALSE, $5,
+           NOW() + ($6 || ' minutes')::interval, 0
+         )
          RETURNING id, phone, email, full_name, role, preferred_lang,
-                   is_active, created_at`, [email, fullName, request.role, passwordHash, verificationTokenHash]);
+                   is_active, created_at`, [
+                email,
+                fullName,
+                request.role,
+                passwordHash,
+                otpHash,
+                String(EMAIL_OTP_TTL_MINUTES),
+            ]);
             const profile = inserted.rows[0];
             if (!profile) {
                 throw new Error('User registration returned no profile.');
             }
             await this.ensureProviderProfile(client, profile);
-            return profile;
         });
-        return this.createAuthResponse(user, userAgent);
+        await this.sendEmailOtp(email, otp);
+        return {
+            success: true,
+            message: 'A six-digit verification code was sent to your email address.',
+        };
     }
     async loginWithEmail(request, userAgent, clientIp) {
         const email = request.email.trim().toLowerCase();
+        this.assertEmailAllowed(email);
         const rateKey = `login:${clientIp ?? 'unknown'}:${email}`;
         this.assertNotRateLimited(rateKey);
         const result = await this.database.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active,
-              created_at, password_hash
+              created_at, password_hash, email_verified
        FROM public.users
        WHERE LOWER(email) = $1`, [email]);
         const user = result.rows[0];
@@ -110,6 +156,9 @@ let AuthService = class AuthService {
             !verifyPassword(request.password, user.password_hash)) {
             this.recordRateLimitAttempt(rateKey);
             throw new UnauthorizedException('Invalid email or password.');
+        }
+        if (!user.email_verified) {
+            throw new ForbiddenException('Verify your email address before signing in.');
         }
         if (request.role && user.role !== request.role) {
             throw new ConflictException(`This account is registered as ${user.role}. Please switch roles to sign in.`);
@@ -190,6 +239,76 @@ let AuthService = class AuthService {
         }
         return { success: true };
     }
+    async requestEmailOtp(request, clientIp) {
+        const email = request.email.trim().toLowerCase();
+        this.assertEmailAllowed(email);
+        const rateKey = `email-otp:${clientIp ?? 'unknown'}:${email}`;
+        this.assertNotRateLimited(rateKey);
+        this.recordRateLimitAttempt(rateKey);
+        const otp = randomInt(0, 1_000_000).toString().padStart(6, '0');
+        const result = await this.database.query(`UPDATE public.users
+       SET email_otp_hash = $2,
+           email_otp_expires_at = NOW() + ($3 || ' minutes')::interval,
+           email_otp_attempts = 0
+       WHERE LOWER(email) = $1 AND email_verified = FALSE
+       RETURNING email`, [email, hashOpaqueToken(otp), String(EMAIL_OTP_TTL_MINUTES)]);
+        if (result.rows[0]) {
+            await this.sendEmailOtp(result.rows[0].email, otp);
+        }
+        return {
+            success: true,
+            message: 'If this address needs verification, a new code has been sent.',
+        };
+    }
+    async verifyEmailOtp(request, userAgent) {
+        const email = request.email.trim().toLowerCase();
+        this.assertEmailAllowed(email);
+        const profile = await this.database.transaction(async (client) => {
+            const result = await client.query(`SELECT id, phone, email, full_name, role, preferred_lang, is_active,
+                created_at, email_verified, email_otp_hash, email_otp_expires_at,
+                email_otp_attempts
+         FROM public.users
+         WHERE LOWER(email) = $1
+         FOR UPDATE`, [email]);
+            const pendingUser = result.rows[0];
+            if (!pendingUser ||
+                pendingUser.email_verified ||
+                pendingUser.email_otp_attempts >= 5 ||
+                !pendingUser.email_otp_hash ||
+                !pendingUser.email_otp_expires_at ||
+                new Date(pendingUser.email_otp_expires_at).getTime() <= Date.now() ||
+                !this.matchesOtpHash(request.otp, pendingUser.email_otp_hash)) {
+                if (pendingUser && pendingUser.email_otp_attempts < 5) {
+                    await client.query(`UPDATE public.users
+             SET email_otp_attempts = email_otp_attempts + 1,
+                 email_otp_hash = CASE
+                   WHEN email_otp_attempts >= 4 THEN NULL
+                   ELSE email_otp_hash
+                 END
+             WHERE id = $1`, [pendingUser.id]);
+                }
+                return null;
+            }
+            const verified = await client.query(`UPDATE public.users
+         SET email_verified = TRUE,
+             email_otp_hash = NULL,
+             email_otp_expires_at = NULL,
+             email_otp_attempts = 0,
+             email_verification_token_hash = NULL,
+             email_verification_expires_at = NULL
+         WHERE id = $1
+         RETURNING id, phone, email, full_name, role, preferred_lang,
+                   is_active, created_at`, [pendingUser.id]);
+            return verified.rows[0] ?? null;
+        });
+        if (!profile) {
+            throw new UnauthorizedException('Invalid or expired email verification code.');
+        }
+        if (!profile.is_active) {
+            throw new ForbiddenException('This account is inactive.');
+        }
+        return this.createAuthResponse(profile, userAgent);
+    }
     async getSession(userId) {
         const user = await this.getProfile(userId);
         if (!user.is_active) {
@@ -266,9 +385,10 @@ let AuthService = class AuthService {
     async googleSignIn(request) {
         const identity = await this.googleTokenVerifier.verify(request.id_token);
         const user = await this.database.transaction(async (client) => {
-            const result = await client.query(`INSERT INTO public.users (email, full_name, role)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
+            const result = await client.query(`INSERT INTO public.users (email, full_name, role, email_verified)
+         VALUES ($1, $2, $3, TRUE)
+         ON CONFLICT (email) DO UPDATE
+         SET email = EXCLUDED.email, email_verified = TRUE
          RETURNING id, phone, email, full_name, role, preferred_lang,
                    is_active, created_at`, [identity.email, identity.fullName, request.role]);
             const profile = result.rows[0];
@@ -288,8 +408,8 @@ let AuthService = class AuthService {
         const email = `dev-${request.role}@alyani.invalid`;
         const fullName = request.role === AuthRole.Provider ? 'Dev Provider' : 'Dev Customer';
         const user = await this.database.transaction(async (client) => {
-            const result = await client.query(`INSERT INTO public.users (email, full_name, role)
-         VALUES ($1, $2, $3)
+            const result = await client.query(`INSERT INTO public.users (email, full_name, role, email_verified)
+         VALUES ($1, $2, $3, TRUE)
          ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
          RETURNING id, phone, email, full_name, role, preferred_lang,
                    is_active, created_at`, [email, fullName, request.role]);
@@ -305,14 +425,15 @@ let AuthService = class AuthService {
     }
     async requestOtp(request) {
         this.assertAdminOtpRole(request.role);
-        this.assertOtpDeliveryAvailable(request.phone);
+        const phone = this.normalizePakistanPhone(request.phone);
+        this.assertOtpDeliveryAvailable(phone);
         const admin = await this.database.query(`SELECT id FROM public.users
-       WHERE phone = $1 AND role = 'admin' AND is_active = TRUE`, [request.phone]);
+       WHERE phone = $1 AND role = 'admin' AND is_active = TRUE`, [phone]);
         if (!admin.rows[0]) {
             throw new UnauthorizedException('Admin account is not provisioned.');
         }
         if (!this.usesStatelessOtpBypass()) {
-            this.otpChallenges.set(request.phone, {
+            this.otpChallenges.set(phone, {
                 code: DEVELOPMENT_OTP,
                 role: request.role,
                 expiresAt: Date.now() + OTP_TTL_MS,
@@ -327,14 +448,15 @@ let AuthService = class AuthService {
     }
     async verifyOtp(request) {
         this.assertAdminOtpRole(request.role);
-        this.assertOtpDeliveryAvailable(request.phone);
+        const phone = this.normalizePakistanPhone(request.phone);
+        this.assertOtpDeliveryAvailable(phone);
         const challenge = this.usesStatelessOtpBypass()
             ? {
                 code: DEVELOPMENT_OTP,
                 role: request.role,
                 expiresAt: Date.now() + OTP_TTL_MS,
             }
-            : this.otpChallenges.get(request.phone);
+            : this.otpChallenges.get(phone);
         if (!challenge ||
             challenge.expiresAt < Date.now() ||
             challenge.role !== request.role ||
@@ -346,7 +468,7 @@ let AuthService = class AuthService {
          VALUES ($1, $2, $3)
          ON CONFLICT (phone) DO UPDATE SET phone = EXCLUDED.phone
          RETURNING id, phone, email, full_name, role, preferred_lang,
-                   is_active, created_at`, [request.phone, request.role, request.full_name.trim()]);
+                   is_active, created_at`, [phone, request.role, request.full_name.trim()]);
             const profile = result.rows[0];
             if (!profile) {
                 throw new Error('Admin user upsert returned no profile.');
@@ -354,7 +476,7 @@ let AuthService = class AuthService {
             this.assertRoleAndActive(profile, request.role);
             return profile;
         });
-        this.otpChallenges.delete(request.phone);
+        this.otpChallenges.delete(phone);
         return this.createAuthResponse(user);
     }
     async getProfile(userId) {
@@ -447,6 +569,52 @@ let AuthService = class AuthService {
         if (this.usesStatelessOtpBypass() && !this.allowedOtpPhones.has(phone)) {
             throw new ForbiddenException('Development OTP bypass is limited to configured test phone numbers.');
         }
+    }
+    assertEmailAllowed(email) {
+        const domain = email.split('@').at(-1)?.toLowerCase();
+        if (!domain || DISPOSABLE_EMAIL_DOMAINS.has(domain)) {
+            throw new BadRequestException('Use a valid, non-disposable email address.');
+        }
+    }
+    getEmailTransport() {
+        if (this.emailTransport)
+            return this.emailTransport;
+        if (!this.smtpHost ||
+            !this.smtpUser ||
+            !this.smtpPass ||
+            !this.smtpFrom ||
+            !Number.isInteger(this.smtpPort) ||
+            this.smtpPort < 1 ||
+            this.smtpPort > 65535) {
+            throw new ServiceUnavailableException('Email verification is unavailable because SMTP is not configured.');
+        }
+        this.emailTransport = nodemailer.createTransport({
+            host: this.smtpHost,
+            port: this.smtpPort,
+            secure: this.smtpSecure,
+            auth: { user: this.smtpUser, pass: this.smtpPass },
+        });
+        return this.emailTransport;
+    }
+    async sendEmailOtp(email, otp) {
+        const transport = this.getEmailTransport();
+        await transport.sendMail({
+            from: this.smtpFrom ?? undefined,
+            to: email,
+            subject: 'Your ALYANI SERVICES verification code',
+            text: `Your verification code is ${otp}. It expires in ${EMAIL_OTP_TTL_MINUTES} minutes.`,
+            html: `<p>Your ALYANI SERVICES verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:6px">${otp}</p><p>This code expires in ${EMAIL_OTP_TTL_MINUTES} minutes.</p>`,
+        });
+    }
+    matchesOtpHash(otp, expectedHash) {
+        const expected = Buffer.from(expectedHash, 'hex');
+        const actual = Buffer.from(hashOpaqueToken(otp), 'hex');
+        return (expected.length === actual.length &&
+            expected.length > 0 &&
+            timingSafeEqual(expected, actual));
+    }
+    normalizePakistanPhone(phone) {
+        return phone.startsWith('03') ? `+92${phone.slice(1)}` : phone;
     }
 };
 AuthService = __decorate([

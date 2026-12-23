@@ -7,7 +7,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { ArrayUnique, IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateIf, } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateIf, } from 'class-validator';
 import { Type } from 'class-transformer';
 export class UpdateProviderStatusDto {
     is_online;
@@ -47,6 +47,8 @@ __decorate([
     ValidateIf((_object, value) => value !== undefined),
     IsArray(),
     ArrayUnique(),
+    ArrayMinSize(1),
+    ArrayMaxSize(2),
     Type(() => Number),
     IsInt({ each: true }),
     Min(1, { each: true }),

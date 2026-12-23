@@ -14,6 +14,7 @@ export declare class ProvidersService {
         is_locked: boolean;
         onboarding_complete: boolean;
         city: string | null;
+        portfolio_photo_urls: string[];
         current_location: {
             lat: number;
             lng: number;
@@ -43,6 +44,7 @@ export declare class ProvidersService {
         rating_avg: number;
         total_jobs: number;
         completed_jobs_count: number;
+        portfolio_photo_urls: string[];
         distance_km: number | null;
     }[]>;
     private assertProvider;

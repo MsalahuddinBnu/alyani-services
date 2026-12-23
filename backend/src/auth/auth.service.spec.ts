@@ -1,4 +1,8 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { DatabaseService } from '../database/database.service.js';
@@ -6,6 +10,17 @@ import { AuthRole } from './auth.types.js';
 import { AuthService } from './auth.service.js';
 import { GoogleTokenVerifier } from './google-token-verifier.js';
 import type { UserProfile } from './auth.service.js';
+
+const { sendMailMock, createTransportMock } = vi.hoisted(() => {
+  const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'otp-msg' });
+  const createTransportMock = vi.fn(() => ({ sendMail: sendMailMock }));
+  return { sendMailMock, createTransportMock };
+});
+
+vi.mock('nodemailer', () => ({
+  default: { createTransport: createTransportMock },
+  createTransport: createTransportMock,
+}));
 
 describe('AuthService', () => {
   function createService(
@@ -187,30 +202,113 @@ describe('AuthService', () => {
     );
   });
 
-  it('registers, logs in, rotates refresh tokens, and logs out securely', async () => {
+  it('registers via 6-digit Gmail OTP, verifies email, logs in, rotates sessions, and logs out', async () => {
+    sendMailMock.mockClear();
+    createTransportMock.mockClear();
     const profile = makeProfile(AuthRole.Customer);
-    const { hashPassword } = await import('./password.util.js');
+    const { hashOpaqueToken, hashPassword } = await import(
+      './password.util.js'
+    );
     const passwordHash = hashPassword('SecretPass123!');
 
-    const transactionQuery = vi
+    let capturedOtpHash = '';
+    const registerTxQuery = vi
       .fn()
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [profile] });
+      .mockImplementationOnce(async (_sql: string, params: unknown[]) => {
+        capturedOtpHash = typeof params[4] === 'string' ? params[4] : '';
+        return { rows: [profile] };
+      });
+    const futureExpiry = new Date(Date.now() + 10 * 60 * 1000);
+
+    let txCall = 0;
     const database = {
-      transaction: (work: (client: never) => Promise<unknown>) =>
-        work({ query: transactionQuery } as never),
+      transaction: (work: (client: never) => Promise<unknown>) => {
+        txCall += 1;
+        if (txCall === 1) return work({ query: registerTxQuery } as never);
+        if (txCall === 2) {
+          const wrongClient = {
+            query: vi
+              .fn()
+              .mockResolvedValueOnce({
+                rows: [
+                  {
+                    ...profile,
+                    email_verified: false,
+                    email_otp_hash: capturedOtpHash,
+                    email_otp_expires_at: futureExpiry,
+                    email_otp_attempts: 0,
+                  },
+                ],
+              })
+              .mockResolvedValueOnce({ rows: [] }),
+          };
+          return work(wrongClient as never);
+        }
+        if (txCall === 3) {
+          const validClient = {
+            query: vi
+              .fn()
+              .mockResolvedValueOnce({
+                rows: [
+                  {
+                    ...profile,
+                    email_verified: false,
+                    email_otp_hash: capturedOtpHash,
+                    email_otp_expires_at: futureExpiry,
+                    email_otp_attempts: 1,
+                  },
+                ],
+              })
+              .mockResolvedValueOnce({ rows: [profile] }),
+          };
+          return work(validClient as never);
+        }
+        return work({
+          query: vi
+            .fn()
+            .mockResolvedValueOnce({
+              rows: [
+                {
+                  id: 'session-1',
+                  user_id: profile.id,
+                  expires_at: futureExpiry,
+                  revoked_at: null,
+                },
+              ],
+            })
+            .mockResolvedValueOnce({ rows: [] })
+            .mockResolvedValueOnce({ rows: [profile] }),
+        } as never);
+      },
       query: vi
         .fn()
-        .mockResolvedValueOnce({ rows: [] })
+        // 1: unverified login attempt
         .mockResolvedValueOnce({
-          rows: [{ ...profile, password_hash: passwordHash }],
+          rows: [
+            { ...profile, password_hash: passwordHash, email_verified: false },
+          ],
         })
+        // 2: INSERT auth_sessions on verifyEmailOtp
+        .mockResolvedValueOnce({ rows: [] })
+        // 3: verified login attempt
+        .mockResolvedValueOnce({
+          rows: [
+            { ...profile, password_hash: passwordHash, email_verified: true },
+          ],
+        })
+        // 4: INSERT auth_sessions on login
+        .mockResolvedValueOnce({ rows: [] })
+        // 5: logout revoke
         .mockResolvedValueOnce({ rows: [] }),
     };
     const jwtService = { signAsync: vi.fn().mockResolvedValue('jwt-token') };
     const service = await createService(
       'test',
-      {},
+      {
+        SMTP_USER: 'alyani.verify@gmail.com',
+        SMTP_PASS: 'app-pass-16-chars',
+      },
       database,
       jwtService,
     );
@@ -221,8 +319,37 @@ describe('AuthService', () => {
       password: 'SecretPass123!',
       role: AuthRole.Customer,
     });
-    expect(registered.access_token).toBe('jwt-token');
-    expect(registered.refresh_token).toBeTruthy();
+    expect(registered.success).toBe(true);
+    expect(createTransportMock).toHaveBeenCalledWith(
+      expect.objectContaining({ host: 'smtp.gmail.com', port: 587 }),
+    );
+    expect(sendMailMock).toHaveBeenCalledOnce();
+    const sentText = String(sendMailMock.mock.calls[0]?.[0]?.text ?? '');
+    const sentOtp = /\b(\d{6})\b/.exec(sentText)?.[1] ?? '';
+    expect(sentOtp).toMatch(/^\d{6}$/);
+    expect(hashOpaqueToken(sentOtp)).toBe(capturedOtpHash);
+
+    await expect(
+      service.loginWithEmail({
+        email: 'person@example.com',
+        password: 'SecretPass123!',
+        role: AuthRole.Customer,
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    await expect(
+      service.verifyEmailOtp({
+        email: 'person@example.com',
+        otp: sentOtp === '000000' ? '111111' : '000000',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    const verified = await service.verifyEmailOtp({
+      email: 'person@example.com',
+      otp: sentOtp,
+    });
+    expect(verified.access_token).toBe('jwt-token');
+    expect(verified.refresh_token).toBeTruthy();
 
     const loggedIn = await service.loginWithEmail({
       email: 'person@example.com',
@@ -231,6 +358,47 @@ describe('AuthService', () => {
     });
     expect(loggedIn.access_token).toBe('jwt-token');
     expect(loggedIn.user.email).toBe('person@example.com');
+
+    const refreshed = await service.refreshSession(loggedIn.refresh_token);
+    expect(refreshed.access_token).toBe('jwt-token');
+    expect(refreshed.refresh_token).not.toBe(loggedIn.refresh_token);
+
+    await expect(service.logout(refreshed.refresh_token)).resolves.toEqual({
+      success: true,
+    });
+  });
+
+  it('validates strict Pakistani mobile formats on OTP DTOs', async () => {
+    const { plainToInstance } = await import('class-transformer');
+    const { validate } = await import('class-validator');
+    const { RequestOtpDto } = await import('./dto/request-otp.dto.js');
+
+    expect(
+      await validate(
+        plainToInstance(RequestOtpDto, {
+          phone: '03001234567',
+          role: AuthRole.Admin,
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      await validate(
+        plainToInstance(RequestOtpDto, {
+          phone: '+923001234567',
+          role: AuthRole.Admin,
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      (
+        await validate(
+          plainToInstance(RequestOtpDto, {
+            phone: '02112345678',
+            role: AuthRole.Admin,
+          }),
+        )
+      ).length,
+    ).toBeGreaterThan(0);
   });
 
   it('prevents account enumeration on forgotPassword and revokes sessions on resetPassword', async () => {

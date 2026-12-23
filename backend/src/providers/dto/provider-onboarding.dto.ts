@@ -20,8 +20,18 @@ export class ProviderOnboardingDto {
   full_name!: string;
 
   @IsString()
-  @Matches(/^\+?[1-9]\d{6,14}$/)
+  @Matches(/^(?:03\d{9}|\+923\d{9})$/)
   phone!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @IsString({ each: true })
+  @MaxLength(1_400_000, { each: true })
+  @Matches(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/, {
+    each: true,
+  })
+  portfolio_photo_urls?: string[];
 
   @Type(() => Number)
   @IsOptional()

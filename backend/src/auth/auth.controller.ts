@@ -19,7 +19,9 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { GoogleSignInDto } from './dto/google-sign-in.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RequestOtpDto } from './dto/request-otp.dto.js';
+import { RequestEmailOtpDto } from './dto/request-email-otp.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { VerifyEmailOtpDto } from './dto/verify-email-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import {
@@ -47,15 +49,8 @@ export class AuthController {
   async register(
     @Body() request: EmailRegisterDto,
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
   ) {
-    const auth = await this.authService.registerWithEmail(
-      request,
-      req.headers['user-agent'],
-      req.ip,
-    );
-    this.setAuthCookies(req, res, auth);
-    return auth;
+    return this.authService.registerWithEmail(request, req.ip);
   }
 
   @Post('login')
@@ -86,6 +81,28 @@ export class AuthController {
   @Post('verify-email')
   verifyEmail(@Body('token') token: string) {
     return this.authService.verifyEmail(token ?? '');
+  }
+
+  @Post('request-email-otp')
+  requestEmailOtp(
+    @Body() request: RequestEmailOtpDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.requestEmailOtp(request, req.ip);
+  }
+
+  @Post('verify-email-otp')
+  async verifyEmailOtp(
+    @Body() request: VerifyEmailOtpDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const auth = await this.authService.verifyEmailOtp(
+      request,
+      req.headers['user-agent'],
+    );
+    this.setAuthCookies(req, res, auth);
+    return auth;
   }
 
   @Post('refresh')

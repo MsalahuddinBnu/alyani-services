@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { PoolClient, QueryResultRow } from 'pg';
 import * as webPush from 'web-push';
@@ -78,12 +83,14 @@ function resolveNotificationType(content: NotificationContent): NotificationType
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
   private readonly webPushConfigured: boolean;
   private readonly webPushClient: WebPushClient | null;
 
   constructor(
     private readonly database: DatabaseService,
     configService?: ConfigService,
+    @Optional() webPushClientOverride?: WebPushClient,
   ) {
     const publicKey =
       configService?.get<string>('VAPID_PUBLIC_KEY')?.trim() ??
@@ -96,16 +103,23 @@ export class NotificationsService {
       process.env.VAPID_SUBJECT?.trim() ??
       'mailto:support@alyaniservices.pk';
 
-    this.webPushClient = resolveWebPushClient();
+    this.webPushClient = webPushClientOverride ?? resolveWebPushClient();
     if (publicKey && privateKey && this.webPushClient) {
       try {
         this.webPushClient.setVapidDetails(subject, publicKey, privateKey);
         this.webPushConfigured = true;
-      } catch {
+      } catch (error: unknown) {
         this.webPushConfigured = false;
+        this.logger.error(
+          'Web Push is unavailable because the VAPID configuration is invalid.',
+          error instanceof Error ? error.stack : String(error),
+        );
       }
     } else {
       this.webPushConfigured = false;
+      this.logger.warn(
+        'Web Push is unavailable because VAPID keys or the web-push client are missing.',
+      );
     }
   }
 
@@ -273,8 +287,7 @@ export class NotificationsService {
           AND read_at IS NULL`,
         [userId],
       );
-      // Fire-and-forget Web Push so DB transaction never fails on push errors
-      void this.sendWebPushToUser(
+      await this.sendWebPushToUser(
         userId,
         inserted.rows[0].id,
         type,
@@ -307,54 +320,73 @@ export class NotificationsService {
   ): Promise<void> {
     if (!this.webPushConfigured || !this.webPushClient) return;
     const client = this.webPushClient;
+    let subscriptions: { rows: PushSubscriptionRow[] };
     try {
-      const subs = await this.database.query<PushSubscriptionRow>(
+      subscriptions = await this.database.query<PushSubscriptionRow>(
         `SELECT id, endpoint, p256dh, auth
          FROM public.push_subscriptions
          WHERE user_id = $1::uuid`,
         [userId],
       );
-      if (!subs.rows.length) return;
+    } catch (error: unknown) {
+      this.logger.error(
+        `Could not load Web Push subscriptions for notification ${notificationId}.`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      return;
+    }
+    if (!subscriptions.rows.length) return;
 
-      const payload = JSON.stringify({
-        id: notificationId,
-        notification_id: notificationId,
-        type,
-        title: content.title_en,
-        body: content.body_en,
-        title_ur: content.title_ur,
-        body_ur: content.body_ur,
-        booking_id: content.booking_id ?? null,
-        message_id: content.message_id ?? null,
-        unread_count: unreadCount,
-      });
+    const payload = JSON.stringify({
+      id: notificationId,
+      notification_id: notificationId,
+      type,
+      title: content.title_en,
+      body: content.body_en,
+      title_ur: content.title_ur,
+      body_ur: content.body_ur,
+      booking_id: content.booking_id ?? null,
+      message_id: content.message_id ?? null,
+      unread_count: unreadCount,
+    });
 
-      await Promise.all(
-        subs.rows.map(async (sub) => {
-          try {
-            await client.sendNotification(
-              {
-                endpoint: sub.endpoint,
-                keys: { p256dh: sub.p256dh, auth: sub.auth },
-              },
-              payload,
-            );
-          } catch (error: unknown) {
-            const statusCode =
-              typeof error === 'object' && error !== null && 'statusCode' in error
-                ? Number((error as { statusCode?: number }).statusCode)
-                : 0;
-            if (statusCode === 404 || statusCode === 410) {
+    await Promise.all(
+      subscriptions.rows.map(async (subscription) => {
+        try {
+          await client.sendNotification(
+            {
+              endpoint: subscription.endpoint,
+              keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+            },
+            payload,
+          );
+        } catch (error: unknown) {
+          const statusCode =
+            typeof error === 'object' && error !== null && 'statusCode' in error
+              ? Number((error as { statusCode?: number }).statusCode)
+              : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            try {
               await this.database.query(
                 `DELETE FROM public.push_subscriptions WHERE id = $1::uuid`,
-                [sub.id],
+                [subscription.id],
+              );
+            } catch (deleteError: unknown) {
+              this.logger.error(
+                `Could not remove expired Web Push subscription ${subscription.id}.`,
+                deleteError instanceof Error
+                  ? deleteError.stack
+                  : String(deleteError),
               );
             }
+            return;
           }
-        }),
-      );
-    } catch {
-      // Non-fatal: in-app notification is already persisted
-    }
+          this.logger.error(
+            `Web Push delivery failed for subscription ${subscription.id}.`,
+            error instanceof Error ? error.stack : String(error),
+          );
+        }
+      }),
+    );
   }
 }

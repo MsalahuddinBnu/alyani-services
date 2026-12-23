@@ -13,7 +13,9 @@ export type NotificationType =
   | 'NEW_REQUEST'
   | 'BOOKING_ACCEPTED'
   | 'COUNTER_OFFER'
-  | 'NEW_MESSAGE';
+  | 'NEW_MESSAGE'
+  | 'KYC_APPROVED'
+  | 'KYC_REJECTED';
 
 export interface UserNotification extends NotificationContent {
   id: string;

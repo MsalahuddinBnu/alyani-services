@@ -503,14 +503,18 @@ export class AdminService {
           ? {
             title_en: 'Account Approved!',
             title_ur: 'اکاؤنٹ منظور ہو گیا',
-            body_en: 'Your provider account is verified and ready to receive jobs.',
+            body_en: 'You can now go online and accept jobs.',
             body_ur: 'آپ کا پرووائیڈر اکاؤنٹ تصدیق ہو گیا ہے اور کام وصول کرنے کے لیے تیار ہے۔',
+            type: 'KYC_APPROVED',
+            event_key: `kyc-review:${record.id}:approved`,
           }
           : {
             title_en: 'KYC Review Update',
             title_ur: 'شناختی تصدیق کا فیصلہ',
             body_en: 'Your CNIC details were not approved. Review the admin notes and resubmit.',
             body_ur: 'آپ کے شناختی کارڈ کی تفصیلات منظور نہیں ہوئیں۔ ایڈمن کے نوٹس دیکھ کر دوبارہ جمع کروائیں۔',
+            type: 'KYC_REJECTED',
+            event_key: `kyc-review:${record.id}:rejected`,
           },
       );
 

@@ -3,6 +3,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
 import { AdminService } from './admin.service.js';
+import { KycDecision } from './dto/review-kyc.dto.js';
 
 describe('AdminService commission controls', () => {
   it('does not unblock a provider with outstanding commission', async () => {
@@ -37,6 +38,78 @@ describe('AdminService commission controls', () => {
       }),
     ).rejects.toThrow(ConflictException);
     expect(client.query).toHaveBeenCalledOnce();
+  });
+
+  describe('AdminService KYC review notifications', () => {
+    it.each([
+      [
+        KycDecision.Approve,
+        'approved',
+        'KYC_APPROVED',
+        'kyc-review:kyc-record-id:approved',
+        'You can now go online and accept jobs.',
+      ],
+      [
+        KycDecision.Reject,
+        'rejected',
+        'KYC_REJECTED',
+        'kyc-review:kyc-record-id:rejected',
+        'Your CNIC details were not approved. Review the admin notes and resubmit.',
+      ],
+    ] as const)(
+      'persists a typed, deduplicated notification for a %s decision',
+      async (decision, status, type, eventKey, body) => {
+        const client = {
+          query: vi
+            .fn()
+            .mockResolvedValueOnce({
+              rows: [
+                {
+                  id: 'kyc-record-id',
+                  user_id: 'provider-id',
+                  record_type: 'kyc_doc',
+                  status: 'pending',
+                },
+              ],
+            })
+            .mockResolvedValueOnce({ rowCount: 1 })
+            .mockResolvedValueOnce({
+              rows: [
+                {
+                  id: 'kyc-record-id',
+                  user_id: 'provider-id',
+                  cnic_number: '1234567890123',
+                  status,
+                  admin_notes: null,
+                  created_at: new Date(),
+                },
+              ],
+            }),
+        };
+        const database = {
+          transaction: (work: (client: never) => Promise<unknown>) =>
+            work(client as never),
+        };
+        const notifyUser = vi.fn().mockResolvedValue(undefined);
+        const service = new AdminService(
+          database as never as DatabaseService,
+          { notifyUser } as never as NotificationsService,
+          {} as WalletService,
+        );
+
+        await service.reviewKyc('kyc-record-id', { decision });
+
+        expect(notifyUser).toHaveBeenCalledWith(
+          client,
+          'provider-id',
+          expect.objectContaining({
+            type,
+            event_key: eventKey,
+            body_en: body,
+          }),
+        );
+      },
+    );
   });
 
   it('resets the picked count only on a paid, explicit unblock', async () => {

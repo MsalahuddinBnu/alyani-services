@@ -59,6 +59,83 @@ describe('NotificationsService', () => {
     ).resolves.toBeUndefined();
   });
 
+  it.each([
+    'NEW_REQUEST',
+    'BOOKING_ACCEPTED',
+    'COUNTER_OFFER',
+    'NEW_MESSAGE',
+    'KYC_APPROVED',
+    'KYC_REJECTED',
+  ] as const)(
+    'waits for %s Web Push delivery before resolving notification creation',
+    async (type) => {
+      const keys = webPush.generateVAPIDKeys();
+      const database = {
+        query: vi.fn().mockResolvedValue({
+          rows: [
+            {
+              id: 'subscription-1',
+              endpoint: 'https://push.example/subscription',
+              p256dh: 'public-key',
+              auth: 'auth-key',
+            },
+          ],
+        }),
+      } as unknown as DatabaseService;
+      const clientQuery = vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [{ id: 'notification-1' }] })
+        .mockResolvedValueOnce({ rows: [{ unread_count: 1 }] });
+      const client = { query: clientQuery } as unknown as PoolClient;
+      let finishPush!: () => void;
+      const pushPending = new Promise<void>((resolve) => {
+        finishPush = resolve;
+      });
+      const sendNotification = vi.fn<typeof webPush.sendNotification>();
+      sendNotification.mockImplementation(async () => {
+        await pushPending;
+        return undefined as never;
+      });
+      const webPushClient = {
+        setVapidDetails: vi.fn(),
+        sendNotification,
+      };
+      const service = new NotificationsService(
+        database,
+        makeConfig({
+          VAPID_PUBLIC_KEY: keys.publicKey,
+          VAPID_PRIVATE_KEY: keys.privateKey,
+        }),
+        webPushClient,
+      );
+
+      let completed = false;
+      const notification = service
+        .notifyUser(client, 'user-1', {
+          title_en: 'Account Approved!',
+          title_ur: 'اکاؤنٹ منظور ہو گیا',
+          body_en: 'Notification event test.',
+          body_ur: 'آپ اب آن لائن ہو کر کام قبول کر سکتے ہیں۔',
+          type,
+        })
+        .then(() => {
+          completed = true;
+        });
+
+      await vi.waitFor(() => expect(sendNotification).toHaveBeenCalledOnce());
+      expect(completed).toBe(false);
+      finishPush();
+      await notification;
+      expect(completed).toBe(true);
+      expect(sendNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          endpoint: 'https://push.example/subscription',
+        }),
+        expect.stringContaining(`"type":"${type}"`),
+      );
+    },
+  );
+
   it('scopes unread counts to the authenticated user', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ unread_count: 4 }] });
     const database = { query } as unknown as DatabaseService;

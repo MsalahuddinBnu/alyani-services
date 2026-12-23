@@ -44,10 +44,13 @@ picked-customer count. Providers who reach an enabled commission limit must
 settle their balance and wait for an admin to explicitly unblock them.
 
 Apply `infra/migrations/001_initial_schema.sql` through
-`infra/migrations/010_whatsapp_notifications_and_read_receipts.sql` in order
-before deploying the new backend and mobile app versions. The mobile app uses
-the authenticated unread-count APIs to restore its app badge and polls while
-visible; chat seen receipts are sent only for an open conversation.
+`infra/migrations/011_kyc_notification_types.sql` in order before deploying the
+new backend and mobile app versions. The mobile app uses the authenticated
+unread-count APIs to restore its app badge and polls while visible; chat seen
+receipts are sent only for an open conversation. After login, it requests
+notification permission and synchronizes a Push subscription when permission
+is granted. Configure the backend VAPID keys and keep the prominent in-app
+enable action available when browser permission is still default or blocked.
 
 Web notifications use the browser/Android default notification channel for
 sound. A PWA cannot configure a custom Android notification-channel sound, so

@@ -162,7 +162,9 @@ type NotificationType =
   | "NEW_REQUEST"
   | "BOOKING_ACCEPTED"
   | "COUNTER_OFFER"
-  | "NEW_MESSAGE";
+  | "NEW_MESSAGE"
+  | "KYC_APPROVED"
+  | "KYC_REJECTED";
 
 type AppNotification = {
   id: string;
@@ -205,7 +207,13 @@ type AuthResponse = {
   provider_onboarding_complete: boolean;
 };
 type AuthMode = "signin" | "signup" | "forgot" | "reset";
-type PushState = "checking" | "enabled" | "default" | "denied" | "unsupported";
+type PushState =
+  | "checking"
+  | "enabled"
+  | "default"
+  | "denied"
+  | "unsupported"
+  | "unavailable";
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
@@ -507,6 +515,35 @@ async function requestNotificationPermission() {
   } catch (requestError) {
     console.error("Could not request notification permission.", requestError);
   }
+}
+
+async function syncPushSubscription(token: string, publicKey: string) {
+  if (
+    typeof window === "undefined" ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  ) {
+    throw new Error("Web Push is not supported in this browser.");
+  }
+  const registration = await navigator.serviceWorker.ready;
+  const existing = await registration.pushManager.getSubscription();
+  const subscription =
+    existing ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    }));
+  const json = subscription.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+    throw new Error("Browser returned an incomplete push subscription.");
+  }
+  await apiRequest("/notifications/push-subscribe", token, {
+    method: "POST",
+    body: JSON.stringify({
+      endpoint: json.endpoint,
+      keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+    }),
+  });
 }
 
 function MobileNotificationCenter({
@@ -983,6 +1020,10 @@ function notificationIcon(type: NotificationType) {
       return "↔";
     case "NEW_MESSAGE":
       return "✉";
+    case "KYC_APPROVED":
+      return "✓";
+    case "KYC_REJECTED":
+      return "!";
   }
 }
 
@@ -1160,12 +1201,43 @@ export default function Home() {
     };
   }, []);
 
+  const autoPromptedPushToken = useRef<string | null>(null);
+  const permissionPromptedDuringAuth = useRef(false);
+  async function requestNotificationPermissionForAuth() {
+    permissionPromptedDuringAuth.current = true;
+    await requestNotificationPermission();
+  }
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     let cancelled = false;
+    const syncGrantedSubscription = async () => {
+      if (cancelled || !token) return;
+      if (!webPushPublicKey) {
+        setPushState("unavailable");
+        return;
+      }
+      if (!("PushManager" in window)) {
+        setPushState("unsupported");
+        return;
+      }
+      try {
+        await syncPushSubscription(token, webPushPublicKey);
+        if (!cancelled) setPushState("enabled");
+      } catch (pushError: unknown) {
+        if (!cancelled) {
+          setPushState("default");
+          console.error("Could not sync the Web Push subscription.", pushError);
+        }
+      }
+    };
     const syncPushState = async () => {
       await Promise.resolve();
       if (cancelled) return;
+      if (!token) {
+        setPushState("checking");
+        return;
+      }
       if (!("Notification" in window) || !("serviceWorker" in navigator)) {
         setPushState("unsupported");
         return;
@@ -1175,22 +1247,26 @@ export default function Home() {
         return;
       }
       if (window.Notification.permission === "granted") {
-        if (!("PushManager" in window)) {
-          setPushState("enabled");
-          return;
-        }
-        try {
-          const reg = await navigator.serviceWorker.ready;
-          const sub = await reg.pushManager.getSubscription();
-          if (!cancelled) {
-            setPushState(sub || !webPushPublicKey ? "enabled" : "default");
-          }
-        } catch {
-          if (!cancelled) setPushState("default");
-        }
+        await syncGrantedSubscription();
         return;
       }
       setPushState("default");
+      if (autoPromptedPushToken.current === token) return;
+      autoPromptedPushToken.current = token;
+      try {
+        const permission = await window.Notification.requestPermission();
+        if (cancelled) return;
+        if (permission === "granted") {
+          await syncGrantedSubscription();
+        } else {
+          setPushState(permission === "denied" ? "denied" : "default");
+        }
+      } catch (pushError: unknown) {
+        if (!cancelled) {
+          setPushState("default");
+          console.error("Could not request notification permission.", pushError);
+        }
+      }
     };
     void syncPushState();
     return () => {
@@ -1609,6 +1685,10 @@ export default function Home() {
   );
 
   function acceptAuth(response: AuthResponse) {
+    if (permissionPromptedDuringAuth.current) {
+      autoPromptedPushToken.current = response.access_token;
+      permissionPromptedDuringAuth.current = false;
+    }
     if (typeof window !== "undefined" && response.refresh_token) {
       window.localStorage.setItem(REFRESH_STORAGE_KEY, response.refresh_token);
     }
@@ -1648,28 +1728,13 @@ export default function Home() {
         setPushState("default");
         return;
       }
-
-      if (webPushPublicKey && "PushManager" in window && token) {
-        const registration = await navigator.serviceWorker.ready;
-        const existing = await registration.pushManager.getSubscription();
-        const subscription =
-          existing ??
-          (await registration.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(webPushPublicKey),
-          }));
-        const json = subscription.toJSON();
-        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-          throw new Error("Browser returned an incomplete push subscription.");
-        }
-        await apiRequest("/notifications/push-subscribe", token, {
-          method: "POST",
-          body: JSON.stringify({
-            endpoint: json.endpoint,
-            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
-          }),
-        });
+      if (!webPushPublicKey) {
+        setPushState("unavailable");
+        setError("Web Push is unavailable because the server has no VAPID public key.");
+        return;
       }
+      if (!token) throw new Error("Sign in before enabling Web Push.");
+      await syncPushSubscription(token, webPushPublicKey);
       setPushState("enabled");
       playNotificationChime();
       setNotice("Real-time notifications are enabled.");
@@ -1697,6 +1762,7 @@ export default function Home() {
         setError("Passwords do not match.");
         return;
       }
+      await requestNotificationPermissionForAuth();
       setBusy(true);
       try {
         const response = await apiRequest<AuthResponse>("/auth/register", undefined, {
@@ -1787,6 +1853,7 @@ export default function Home() {
       return;
     }
 
+    await requestNotificationPermissionForAuth();
     setBusy(true);
     try {
       const response = await apiRequest<AuthResponse>("/auth/login", undefined, {
@@ -1810,7 +1877,7 @@ export default function Home() {
   }
 
   async function signInWithGoogle(idToken: string) {
-    await requestNotificationPermission();
+    await requestNotificationPermissionForAuth();
     setBusy(true);
     setError("");
     setNotice("");
@@ -1839,6 +1906,7 @@ export default function Home() {
   }
 
   async function devLogin() {
+    await requestNotificationPermissionForAuth();
     setBusy(true);
     setError("");
     setNotice("");
@@ -2811,6 +2879,11 @@ export default function Home() {
             Submit your profile and CNIC number. Your provider account stays
             pending until an administrator reviews it.
           </p>
+          <NotificationEnableCard
+            language={language}
+            onEnable={() => void enablePushNotifications()}
+            pushState={pushState}
+          />
           <form
             className="mt-6 space-y-4"
             onSubmit={completeProviderOnboarding}
@@ -4784,7 +4857,11 @@ function NotificationEnableCard({
   }
 
   return (
-    <div className="mb-4 rounded-2xl border border-[#00F5D4]/20 bg-[#0D1930] p-4">
+    <div
+      aria-live="polite"
+      className="mb-4 rounded-2xl border border-[#00F5D4]/45 bg-gradient-to-r from-[#00F5D4]/[0.12] to-[#0D1930] p-4 shadow-lg shadow-[#00F5D4]/[0.06]"
+      role="status"
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-sm font-bold text-white">
@@ -4797,6 +4874,8 @@ function NotificationEnableCard({
               ? "Web Push notifications are not supported in this browser."
               : pushState === "denied"
                 ? "Notifications are blocked in browser settings. Enable them to receive instant booking and chat alerts."
+                : pushState === "unavailable"
+                  ? "Background push is unavailable because the server has not configured its VAPID public key."
                 : language === "ur"
                   ? "نئے کام، قبولیت، اور چیٹ پیغامات کی فوری اطلاع حاصل کریں۔"
                   : "Get instant alerts for new jobs, provider acceptance, counter-offers, and chat messages."}

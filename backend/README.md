@@ -11,7 +11,10 @@ for compatibility with the Supabase session pooler.
 Set `DATABASE_URL`, `JWT_SECRET`, and `GOOGLE_CLIENT_ID` in the backend
 environment. `GOOGLE_CLIENT_ID` must match the mobile app's
 `NEXT_PUBLIC_GOOGLE_CLIENT_ID`. NestJS verifies Google ID tokens before issuing
-customer/provider sessions.
+customer/provider sessions. Configure `VAPID_PUBLIC_KEY` and
+`VAPID_PRIVATE_KEY` (and optionally `VAPID_SUBJECT`) to enable background Web
+Push; successful notification requests await delivery attempts for all active
+subscriptions before returning.
 
 The mobile app's `/auth/dev-login` fallback is available only when
 `DEV_AUTH_BYPASS=true` and `NODE_ENV` is not `production`. Admin accounts keep
@@ -19,10 +22,11 @@ the admin-only OTP flow; OTP endpoints reject customer/provider requests.
 Configure real admin OTP delivery before enabling admin OTP in production.
 
 Apply `infra/migrations/001_initial_schema.sql` through
-`infra/migrations/010_whatsapp_notifications_and_read_receipts.sql` in order
-before deploying this version. Migration 010 adds notification types and
-timestamps, idempotent message-linked notifications, and delivered/seen chat
-receipts without removing the legacy notification fields.
+`infra/migrations/011_kyc_notification_types.sql` in order before deploying
+this version. Migration 010 adds notification types and timestamps, idempotent
+message-linked notifications, and delivered/seen chat receipts without removing
+the legacy notification fields. Migration 011 adds KYC approval/rejection
+notification types.
 
 Deploy `admin-web` and `mobile-app` as independent Next.js frontends. Set
 `NEXT_PUBLIC_API_URL` in each frontend's environment to the full deployed

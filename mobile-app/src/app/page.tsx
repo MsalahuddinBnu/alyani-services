@@ -429,18 +429,18 @@ function syncAppBadge(unreadCount: number) {
 }
 
 async function markConversationSeen(token: string, bookingId: string) {
-  const receipt = await apiRequest<{ updated: number }>(
-    `/bookings/${bookingId}/messages/seen`,
-    token,
-    { method: "POST" },
-  );
-  if (receipt.updated === 0) return;
-
-  const result = await apiRequest<{ unread_count: number }>(
-    `/notifications/bookings/${bookingId}/read`,
-    token,
-    { method: "PATCH" },
-  );
+  const [receipt, result] = await Promise.all([
+    apiRequest<{ updated: number; unread_count: number }>(
+      `/bookings/${bookingId}/messages/seen`,
+      token,
+      { method: "POST" },
+    ),
+    apiRequest<{ unread_count: number }>(
+      `/notifications/bookings/${bookingId}/read`,
+      token,
+      { method: "PATCH" },
+    ),
+  ]);
   window.dispatchEvent(
     new CustomEvent("alyani-notification-count", {
       detail: result.unread_count,
@@ -456,16 +456,10 @@ async function markConversationSeen(token: string, bookingId: string) {
     .catch((serviceWorkerError: unknown) =>
       console.error("Could not dismiss read booking notifications.", serviceWorkerError),
     );
-  void apiRequest<{ unread_count: number }>("/chat/unread-count", token)
-    .then((count) => {
-      window.dispatchEvent(
-        new CustomEvent("alyani-chat-count", {
-          detail: count.unread_count,
-        }),
-      );
-    })
-    .catch((countError: unknown) =>
-      console.error("Could not refresh the unread chat count.", countError),
+    window.dispatchEvent(
+      new CustomEvent("alyani-chat-count", {
+        detail: receipt.unread_count,
+      }),
     );
 }
 
@@ -500,6 +494,23 @@ function isActive(booking: Booking) {
 
 function categoryName(category: Category, language: Language) {
   return language === "ur" ? category.name_ur : category.name_en;
+}
+
+function isChatPanelVisible(bookingId: string) {
+  if (typeof document === "undefined" || document.hidden) return false;
+  const panel = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-chat-booking-id]"),
+  ).find((element) => element.dataset.chatBookingId === bookingId);
+  if (!panel) return false;
+  const bounds = panel.getBoundingClientRect();
+  return (
+    bounds.width > 0 &&
+    bounds.height > 0 &&
+    bounds.top < window.innerHeight &&
+    bounds.bottom > 0 &&
+    bounds.left < window.innerWidth &&
+    bounds.right > 0
+  );
 }
 
 async function requestNotificationPermission() {
@@ -574,6 +585,19 @@ function MobileNotificationCenter({
   const seenIds = useRef(new Set<string>());
   const hasLoaded = useRef(false);
   const processedClickId = useRef<string | null>(null);
+  const unreadCountsRef = useRef({ notifications: 0, chats: 0 });
+  const applyUnreadCounts = useCallback(
+    (notificationCount: number, chatCount: number) => {
+      unreadCountsRef.current = {
+        notifications: notificationCount,
+        chats: chatCount,
+      };
+      setUnreadCount(notificationCount);
+      setUnreadChatCount(chatCount);
+      syncAppBadge(notificationCount + chatCount);
+    },
+    [],
+  );
 
   const markAsRead = useCallback(
     async (notificationId: string): Promise<boolean> => {
@@ -612,12 +636,17 @@ function MobileNotificationCenter({
             ),
           );
         try {
-          const count = await apiRequest<{ unread_count: number }>(
-            "/notifications/unread-count",
-            token,
-          );
-          setUnreadCount(count.unread_count);
-          syncAppBadge(count.unread_count);
+            const [notificationCount, chatCount] = await Promise.all([
+              apiRequest<{ unread_count: number }>(
+                "/notifications/unread-count",
+                token,
+              ),
+              apiRequest<{ unread_count: number }>("/chat/unread-count", token),
+            ]);
+            applyUnreadCounts(
+              notificationCount.unread_count,
+              chatCount.unread_count,
+            );
         } catch (countError) {
           setError(
             countError instanceof Error
@@ -635,7 +664,7 @@ function MobileNotificationCenter({
         return false;
       }
     },
-    [text.notificationError, token],
+    [applyUnreadCounts, text.notificationError, token],
   );
 
   const openNotification = useCallback(
@@ -686,9 +715,10 @@ function MobileNotificationCenter({
         next.forEach((notification) => seenIds.current.add(notification.id));
         hasLoaded.current = true;
         setNotifications(next);
-        setUnreadCount(notificationCount.unread_count);
-        setUnreadChatCount(chatCount.unread_count);
-        syncAppBadge(notificationCount.unread_count);
+        applyUnreadCounts(
+          notificationCount.unread_count,
+          chatCount.unread_count,
+        );
         setError("");
         setLoading(false);
 
@@ -789,6 +819,8 @@ function MobileNotificationCenter({
     const onWorkerMessage = (event: MessageEvent<{
       type?: string;
       unread_count?: number;
+      unread_chat_count?: number;
+      total_unread_count?: number;
     }>) => {
       if (
         event.data?.type !== "notification:new" &&
@@ -796,21 +828,34 @@ function MobileNotificationCenter({
       ) {
         return;
       }
-      if (typeof event.data.unread_count === "number") {
-        setUnreadCount(event.data.unread_count);
-        syncAppBadge(event.data.unread_count);
+      if (
+        typeof event.data.unread_count === "number" &&
+        typeof event.data.unread_chat_count === "number"
+      ) {
+        applyUnreadCounts(
+          event.data.unread_count,
+          event.data.unread_chat_count,
+        );
+      } else if (typeof event.data.total_unread_count === "number") {
+        syncAppBadge(event.data.total_unread_count);
+      } else if (typeof event.data.unread_count === "number") {
+        applyUnreadCounts(
+          event.data.unread_count,
+          unreadCountsRef.current.chats,
+        );
       }
       if (event.data.type === "notification:new") void poll();
     };
     const onNotificationCount = (event: Event) => {
       const count = (event as CustomEvent<number>).detail;
       if (typeof count !== "number") return;
-      setUnreadCount(count);
-      syncAppBadge(count);
+      applyUnreadCounts(count, unreadCountsRef.current.chats);
     };
     const onChatCount = (event: Event) => {
       const count = (event as CustomEvent<number>).detail;
-      if (typeof count === "number") setUnreadChatCount(count);
+      if (typeof count === "number") {
+        applyUnreadCounts(unreadCountsRef.current.notifications, count);
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
@@ -828,7 +873,14 @@ function MobileNotificationCenter({
       window.removeEventListener("alyani-chat-count", onChatCount);
       navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);
     };
-  }, [language, muted, openNotification, text.notificationError, token]);
+  }, [
+    applyUnreadCounts,
+    language,
+    muted,
+    openNotification,
+    text.notificationError,
+    token,
+  ]);
 
   useEffect(() => {
     if (!banner) return;
@@ -1004,10 +1056,9 @@ function MobileNotificationCenter({
 }
 
 function notificationTag(notification: AppNotification) {
-  const reference = notification.booking_id || notification.id;
   return notification.type === "NEW_MESSAGE"
-    ? `chat-${reference}`
-    : `booking-${reference}`;
+    ? `msg-${notification.message_id || notification.id}`
+    : `notification-${notification.id}`;
 }
 
 function notificationIcon(type: NotificationType) {
@@ -1048,7 +1099,9 @@ export default function Home() {
   const [onboardingFullName, setOnboardingFullName] = useState("");
   const [onboardingPhone, setOnboardingPhone] = useState("");
   const [onboardingCity, setOnboardingCity] = useState("");
-  const [onboardingCategoryId, setOnboardingCategoryId] = useState("");
+  const [onboardingCategoryIds, setOnboardingCategoryIds] = useState<number[]>(
+    [],
+  );
   const [onboardingCnicNumber, setOnboardingCnicNumber] = useState("");
   const [tab, setTab] = useState<Tab>("home");
   const [categories, setCategories] = useState<Category[]>([]);
@@ -1110,12 +1163,15 @@ export default function Home() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const t = text[language];
+  const jazzCashAccount =
+    process.env.NEXT_PUBLIC_JAZZCASH_ACCOUNT?.trim() || null;
+  const easyPaisaAccount =
+    process.env.NEXT_PUBLIC_EASYPAISA_ACCOUNT?.trim() || null;
+  const commissionSupportPhone = safePhone(
+    process.env.NEXT_PUBLIC_COMMISSION_WHATSAPP,
+  );
   const homeCategories = categories;
   const bookableCategories = categories;
-  const defaultOnboardingCategory = categories[0];
-  const selectedOnboardingCategoryId =
-    onboardingCategoryId ||
-    (defaultOnboardingCategory ? String(defaultOnboardingCategory.id) : "");
   const selectedBookingCategory =
     bookableCategories.find(
       (category) => String(category.id) === selectedCategoryId,
@@ -1540,7 +1596,7 @@ export default function Home() {
           token,
         );
         if (!cancelled) setMessages(result);
-        if (!cancelled) {
+        if (!cancelled && isChatPanelVisible(activeBookingId)) {
           await markConversationSeen(token, activeBookingId);
         }
         if (
@@ -1565,15 +1621,27 @@ export default function Home() {
       }
     };
     void loadMessagesAndBids();
-    const timer = window.setInterval(() => void loadMessagesAndBids(), 5000);
+    const timer = window.setInterval(() => void loadMessagesAndBids(), 2500);
     const onVisible = () => {
       if (!document.hidden) void loadMessagesAndBids();
     };
+    const onViewportChange = () => {
+      if (
+        !document.hidden &&
+        isChatPanelVisible(activeBookingId)
+      ) {
+        void loadMessagesAndBids();
+      }
+    };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("scroll", onViewportChange, { passive: true });
+    window.addEventListener("resize", onViewportChange);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("scroll", onViewportChange);
+      window.removeEventListener("resize", onViewportChange);
     };
   }, [
     token,
@@ -1606,7 +1674,7 @@ export default function Home() {
           token,
         );
         if (!cancelled) setChatJobMessages(result);
-        if (!cancelled) {
+        if (!cancelled && isChatPanelVisible(chatJobId)) {
           await markConversationSeen(token, chatJobId);
         }
       } catch (chatError) {
@@ -1627,15 +1695,22 @@ export default function Home() {
         cancelled = true;
       };
     }
-    const timer = window.setInterval(() => void loadJobChat(), 5000);
+    const timer = window.setInterval(() => void loadJobChat(), 2500);
     const onVisible = () => {
       if (!document.hidden) void loadJobChat();
     };
+    const onViewportChange = () => {
+      if (chatJobId && isChatPanelVisible(chatJobId)) void loadJobChat();
+    };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("scroll", onViewportChange, { passive: true });
+    window.addEventListener("resize", onViewportChange);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("scroll", onViewportChange);
+      window.removeEventListener("resize", onViewportChange);
     };
   }, [token, chatJobId, tab]);
 
@@ -1677,7 +1752,10 @@ export default function Home() {
         window.requestAnimationFrame(() => resolve());
       });
       await apiRequest<Message[]>(`/bookings/${bookingId}/messages`, token);
-      if (notification.type === "NEW_MESSAGE") {
+      if (
+        notification.type === "NEW_MESSAGE" &&
+        isChatPanelVisible(bookingId)
+      ) {
         await markConversationSeen(token, bookingId);
       }
     },
@@ -1932,6 +2010,13 @@ export default function Home() {
   ) {
     event.preventDefault();
     if (!token || !user || user.role !== "provider") return;
+    if (
+      onboardingCategoryIds.length < 1 ||
+      onboardingCategoryIds.length > 2
+    ) {
+      setError("Choose one or two primary service skills.");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -1942,7 +2027,7 @@ export default function Home() {
         body: JSON.stringify({
           full_name: onboardingFullName.trim(),
           phone: onboardingPhone.trim(),
-          category_id: Number(selectedOnboardingCategoryId),
+          category_ids: onboardingCategoryIds,
           city: cityToSave,
           cnic_number: onboardingCnicNumber.trim(),
         }),
@@ -2286,7 +2371,6 @@ export default function Home() {
             is_online: isOnline,
             ...(location ? { lat: location.lat, lng: location.lng } : {}),
             city: fallbackCity,
-            category_ids: selectedCategoryIds,
           }),
         },
       );
@@ -2909,20 +2993,46 @@ export default function Home() {
                 value={onboardingPhone}
               />
             </Field>
-            <Field label="Service category">
-              <select
-                className={inputClass}
-                onChange={(event) => setOnboardingCategoryId(event.target.value)}
-                required
-                value={selectedOnboardingCategoryId}
-              >
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {categoryName(category, language)}
-                    {!category.is_active ? " · Not currently active" : ""}
-                  </option>
-                ))}
-              </select>
+            <Field label="Primary service skills (choose 1–2)">
+              <div className="flex flex-wrap gap-2">
+                {categories
+                  .filter((category) => category.is_active)
+                  .map((category) => {
+                    const selected = onboardingCategoryIds.includes(category.id);
+                    return (
+                      <button
+                        aria-pressed={selected}
+                        className={`rounded-full border px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                          selected
+                            ? "border-[#00F5D4]/60 bg-[#00F5D4]/10 text-[#00F5D4]"
+                            : "border-white/10 bg-[#070D1A] text-slate-300 hover:border-[#00F5D4]/40"
+                        }`}
+                        disabled={
+                          busy ||
+                          (!selected && onboardingCategoryIds.length >= 2)
+                        }
+                        key={category.id}
+                        onClick={() =>
+                          setOnboardingCategoryIds((current) =>
+                            selected
+                              ? current.filter((id) => id !== category.id)
+                              : current.length < 2
+                                ? [...current, category.id]
+                                : current,
+                          )
+                        }
+                        type="button"
+                      >
+                        {selected ? "✓ " : ""}
+                        {categoryName(category, language)}
+                      </button>
+                    );
+                  })}
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                {onboardingCategoryIds.length}/2 selected. Skills are locked
+                when your KYC application is submitted.
+              </p>
             </Field>
             <Field label="City / Tehsil">
               <CityPickerTrigger
@@ -2951,7 +3061,7 @@ export default function Home() {
             <PrimaryButton
               disabled={
                 busy ||
-                categories.length === 0 ||
+                onboardingCategoryIds.length < 1 ||
                 onboardingCnicNumber.length !== 13
               }
               type="submit"
@@ -3691,34 +3801,32 @@ export default function Home() {
               </div>
               <div className="mt-5">
                 <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Your skills ({selectedCategoryIds.length} selected)
+                  Verified Skill Badges
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {homeCategories.map((category) => {
-                    const selected = selectedCategoryIds.includes(category.id);
+                  {selectedCategoryIds.map((categoryId) => {
+                    const category = categories.find(
+                      (item) => item.id === categoryId,
+                    );
                     return (
-                      <button
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                          selected
-                            ? "border-[#00F5D4] bg-[#00F5D4]/15 text-[#00F5D4]"
-                            : "border-[#203047] bg-[#070D1A] text-slate-400 hover:border-slate-500 hover:text-slate-200"
-                        }`}
-                        key={category.id}
-                        onClick={() =>
-                          setSelectedCategoryIds((current) =>
-                            selected
-                              ? current.filter((id) => id !== category.id)
-                              : [...current, category.id],
-                          )
-                        }
-                        type="button"
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#00F5D4]/35 bg-[#00F5D4]/10 px-3 py-1.5 text-xs font-semibold text-[#00F5D4]"
+                        key={categoryId}
                       >
-                        <span>{selected ? "✓" : "+"}</span>
-                        <span>{categoryName(category, language)}</span>
-                      </button>
+                        ✓ {category ? categoryName(category, language) : "Service"}
+                        <span className="text-slate-300">
+                          · {providerStatus?.is_verified
+                            ? "CNIC Verified"
+                            : "CNIC Review Pending"}
+                        </span>
+                      </span>
                     );
                   })}
                 </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  Skills are locked after KYC submission. Contact an admin for
+                  an approved change.
+                </p>
               </div>
               <button
                 className="mt-4 w-full rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] disabled:opacity-50"
@@ -3740,6 +3848,61 @@ export default function Home() {
                 </p>
               )}
             </div>
+
+            {(wallet?.is_locked || providerStatus?.is_locked) && (
+              <div className="rounded-2xl border border-amber-300/25 bg-gradient-to-b from-[#18243A] to-[#0D192B] p-5 shadow-xl shadow-black/30">
+                <SectionHeading
+                  eyebrow="Commission Payment"
+                  title="Unlock your provider account"
+                />
+                <p className="mt-2 text-sm text-slate-300">
+                  Pay the outstanding commission of{" "}
+                  <span className="font-bold text-[#00F5D4]">
+                    {formatPkr(wallet?.wallet_balance_pkr ?? 0)}
+                  </span>{" "}
+                  using either verified wallet account:
+                </p>
+                <div className="mt-4 space-y-2 rounded-xl border border-white/[0.07] bg-[#070D1A]/70 p-3 text-sm">
+                  <p>
+                    <span className="font-semibold text-slate-200">
+                      JazzCash:
+                    </span>{" "}
+                    <span className="text-slate-400">
+                      {jazzCashAccount ?? "Request verified account details from support"}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-200">
+                      EasyPaisa:
+                    </span>{" "}
+                    <span className="text-slate-400">
+                      {easyPaisaAccount ?? "Request verified account details from support"}
+                    </span>
+                  </p>
+                </div>
+                <p className="mt-3 text-xs leading-5 text-slate-400">
+                  Include your registered phone number as the payment note, then
+                  send the receipt to support for verification.
+                </p>
+                {commissionSupportPhone ? (
+                  <a
+                    className="mt-4 inline-flex w-full items-center justify-center rounded-xl bg-[#00F5D4] px-4 py-3 text-sm font-bold text-[#04101C] transition hover:bg-[#50ffe5]"
+                    href={`https://wa.me/${commissionSupportPhone}?text=${encodeURIComponent(
+                      `Assalam-o-Alaikum, I paid my Alyani Services commission. Provider: ${user.full_name}. Phone: ${user.phone ?? "not provided"}. Amount: ${formatPkr(wallet?.wallet_balance_pkr ?? 0)}. I am attaching my payment receipt.`,
+                    )}`}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Send Receipt on WhatsApp
+                  </a>
+                ) : (
+                  <p className="mt-4 rounded-lg border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-xs text-amber-100">
+                    WhatsApp support is not configured. Contact the admin to
+                    submit your receipt.
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-5 shadow-xl shadow-black/30">
               <div className="flex items-center justify-between gap-3">
@@ -4195,7 +4358,10 @@ function ActiveBookingView({
           {role === "provider" &&
             !["searching", "bidding"].includes(activeBooking.status) &&
             activeBooking.customer_phone && (
-              <article className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25">
+              <article
+                className="rounded-2xl border border-[#203047] bg-gradient-to-b from-[#101C30] to-[#0D192B] p-4 shadow-lg shadow-black/25"
+                data-chat-booking-id={activeBooking.id}
+              >
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-400">Customer unlocked</p>
@@ -4777,7 +4943,10 @@ function ProviderJobCard({
       </div>
 
       {chatOpen && (
-        <div className="mt-3 rounded-xl border border-[#203047] bg-[#070D1A]/85 p-3">
+        <div
+          className="mt-3 rounded-xl border border-[#203047] bg-[#070D1A]/85 p-3"
+          data-chat-booking-id={job.id}
+        >
           <p className="mb-2 text-[11px] font-semibold text-amber-200">
             In-App Chat · Phone numbers are blocked until accepted
           </p>

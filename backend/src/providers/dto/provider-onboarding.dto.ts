@@ -1,6 +1,11 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
   IsInt,
+  IsOptional,
   IsString,
   Matches,
   MaxLength,
@@ -19,9 +24,20 @@ export class ProviderOnboardingDto {
   phone!: string;
 
   @Type(() => Number)
+  @IsOptional()
   @IsInt()
   @Min(1)
-  category_id!: number;
+  category_id?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  category_ids?: number[];
 
   @IsString()
   @MinLength(2)

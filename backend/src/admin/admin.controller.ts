@@ -16,6 +16,8 @@ import { ReviewKycDto } from './dto/review-kyc.dto.js';
 import { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
 import { UpdateCommissionSettingsDto } from './dto/update-commission-settings.dto.js';
 import { UpdateProviderCommissionLimitsDto } from './dto/update-provider-commission-limits.dto.js';
+import { SetProviderLockDto } from './dto/set-provider-lock.dto.js';
+import { UpdateProviderSkillsDto } from './dto/update-provider-skills.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 
 @Controller('admin')
@@ -64,12 +66,39 @@ export class AdminController {
     return this.adminService.updateProviderCommissionLimits(userId, update);
   }
 
+  @Patch('providers/:userId/lock')
+  setProviderLock(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() update: SetProviderLockDto,
+  ) {
+    return this.adminService.setProviderLock(userId, update.is_locked);
+  }
+
+  @Patch('providers/:userId/skills')
+  updateProviderSkills(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() update: UpdateProviderSkillsDto,
+  ) {
+    return this.adminService.updateProviderSkills(
+      userId,
+      update.category_ids,
+    );
+  }
+
   @Post('providers/:userId/settle')
   settleProvider(
     @Param('userId', ParseUUIDPipe) userId: string,
     @Body() payment: SettleWalletDto,
   ) {
     return this.adminService.settleProvider(userId, payment);
+  }
+
+  @Post('providers/:userId/settle-and-unlock')
+  settleAndUnlockProvider(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() payment: SettleWalletDto,
+  ) {
+    return this.adminService.settleAndUnlockProvider(userId, payment);
   }
 
   @Post('bookings/:bookingId/waive-commission')

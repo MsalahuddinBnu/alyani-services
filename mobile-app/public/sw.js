@@ -1,5 +1,19 @@
 const CACHE_NAME = "alyani-mobile-shell-v1";
 
+function updateAppBadge(totalUnread) {
+  const appNavigator = self.navigator;
+  if (!appNavigator) return Promise.resolve();
+  try {
+    const update =
+      totalUnread > 0
+        ? appNavigator.setAppBadge?.(totalUnread)
+        : appNavigator.clearAppBadge?.();
+    return Promise.resolve(update).catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.add("/")));
   self.skipWaiting();
@@ -53,10 +67,12 @@ self.addEventListener("push", (event) => {
 
   const notificationId = data.notification_id || data.id || null;
   const bookingId = data.booking_id || null;
+  const messageId = data.messageId || data.message_id || null;
   const type = data.type || "NEW_REQUEST";
-  const tag = type === "NEW_MESSAGE"
-    ? `chat-${bookingId || notificationId || "unread"}`
-    : `booking-${bookingId || notificationId || "unread"}`;
+  const tag =
+    type === "NEW_MESSAGE"
+      ? `msg-${messageId || Date.now()}`
+      : `notification-${notificationId || Date.now()}`;
   const title = data.title || "Alyani Services";
   const options = {
     body: data.body || "You have a new update.",
@@ -72,13 +88,17 @@ self.addEventListener("push", (event) => {
       notification_id: notificationId,
       type,
       booking_id: bookingId,
-      message_id: data.message_id || null,
+      message_id: messageId,
+      messageId,
     },
   };
 
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(title, options),
+      Number.isSafeInteger(data.total_unread_count)
+        ? updateAppBadge(data.total_unread_count)
+        : Promise.resolve(),
       self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(
         (clients) => {
           for (const client of clients) {
@@ -86,6 +106,8 @@ self.addEventListener("push", (event) => {
               type: "notification:new",
               notification_id: notificationId,
               unread_count: data.unread_count,
+              unread_chat_count: data.unread_chat_count,
+              total_unread_count: data.total_unread_count,
             });
           }
         },

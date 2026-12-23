@@ -61,6 +61,11 @@ interface UnreadCountRow extends QueryResultRow {
   unread_count: number;
 }
 
+interface UnreadTotalsRow extends QueryResultRow {
+  unread_notifications: number;
+  unread_chat_messages: number;
+}
+
 function resolveNotificationType(content: NotificationContent): NotificationType {
   if (content.type) return content.type;
   if (content.event_key?.startsWith('chat-msg:')) return 'NEW_MESSAGE';
@@ -279,19 +284,42 @@ export class NotificationsService {
     );
 
     if (inserted.rows[0] && this.webPushConfigured) {
-      const count = await client.query<UnreadCountRow>(
-        `SELECT COUNT(*)::int AS unread_count
-         FROM public.notifications
-        WHERE user_id = $1::uuid
-          AND is_read = FALSE
-          AND read_at IS NULL`,
+      const counts = await client.query<UnreadTotalsRow>(
+        `SELECT
+           (SELECT COUNT(*)::int
+            FROM public.notifications
+            WHERE user_id = $1::uuid
+              AND is_read = FALSE
+              AND read_at IS NULL) AS unread_notifications,
+           (SELECT COUNT(*)::int
+            FROM public.messages AS message
+            JOIN public.bookings AS booking
+              ON booking.id = message.booking_id
+            WHERE message.sender_id <> $1::uuid
+              AND message.seen_at IS NULL
+              AND (
+                booking.customer_id = $1::uuid
+                OR booking.provider_id = $1::uuid
+                OR EXISTS (
+                  SELECT 1
+                  FROM public.booking_provider_requests AS request
+                  WHERE request.booking_id = booking.id
+                    AND request.provider_id = $1::uuid
+                    AND request.status IN ('pending', 'accepted')
+                )
+              )) AS unread_chat_messages`,
         [userId],
       );
+      const unreadNotifications =
+        counts.rows[0]?.unread_notifications ?? 0;
+      const unreadChatMessages =
+        counts.rows[0]?.unread_chat_messages ?? 0;
       await this.sendWebPushToUser(
         userId,
         inserted.rows[0].id,
         type,
-        count.rows[0]?.unread_count ?? 0,
+        unreadNotifications,
+        unreadChatMessages,
         content,
       );
     }
@@ -315,7 +343,8 @@ export class NotificationsService {
     userId: string,
     notificationId: string,
     type: NotificationType,
-    unreadCount: number,
+    unreadNotifications: number,
+    unreadChatMessages: number,
     content: NotificationContent,
   ): Promise<void> {
     if (!this.webPushConfigured || !this.webPushClient) return;
@@ -347,7 +376,9 @@ export class NotificationsService {
       body_ur: content.body_ur,
       booking_id: content.booking_id ?? null,
       message_id: content.message_id ?? null,
-      unread_count: unreadCount,
+      unread_count: unreadNotifications,
+      unread_chat_count: unreadChatMessages,
+      total_unread_count: unreadNotifications + unreadChatMessages,
     });
 
     await Promise.all(

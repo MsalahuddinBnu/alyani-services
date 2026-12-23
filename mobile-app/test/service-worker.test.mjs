@@ -8,12 +8,27 @@ const serviceWorkerSource = readFileSync(
   "utf8",
 );
 
-function createServiceWorker({ clients = [], notifications = [] } = {}) {
+function createServiceWorker({
+  clients = [],
+  notifications = [],
+  badgeSupport = true,
+} = {}) {
   const handlers = new Map();
   const shownNotifications = [];
   const openedWindows = [];
+  const badgeCalls = [];
   const self = {
     location: { origin: "https://alyani.example" },
+    navigator: badgeSupport
+      ? {
+          setAppBadge: async (count) => {
+            badgeCalls.push(["set", count]);
+          },
+          clearAppBadge: async () => {
+            badgeCalls.push(["clear"]);
+          },
+        }
+      : {},
     addEventListener: (name, handler) => handlers.set(name, handler),
     skipWaiting: async () => {},
     registration: {
@@ -38,7 +53,7 @@ function createServiceWorker({ clients = [], notifications = [] } = {}) {
     fetch: async () => {},
     self,
   });
-  return { handlers, shownNotifications, openedWindows };
+  return { handlers, shownNotifications, openedWindows, badgeCalls };
 }
 
 async function dispatch(handler, event) {
@@ -50,7 +65,7 @@ async function dispatch(handler, event) {
   await Promise.all(pending);
 }
 
-test("push notifications group by booking and include persistent tray metadata", async () => {
+test("push notifications use unique message tags and update the unread app badge", async () => {
   const client = { postMessage() {} };
   const worker = createServiceWorker({ clients: [client] });
 
@@ -61,7 +76,9 @@ test("push notifications group by booking and include persistent tray metadata",
         type: "NEW_MESSAGE",
         booking_id: "booking-1",
         message_id: "message-1",
-        unread_count: 7,
+        unread_count: 4,
+        unread_chat_count: 3,
+        total_unread_count: 7,
         title: "New message",
         body: "Hello",
       }),
@@ -69,7 +86,7 @@ test("push notifications group by booking and include persistent tray metadata",
   });
 
   const notification = worker.shownNotifications[0];
-  assert.equal(notification.options.tag, "chat-booking-1");
+  assert.equal(notification.options.tag, "msg-message-1");
   assert.equal(notification.options.requireInteraction, true);
   assert.deepEqual(Array.from(notification.options.vibrate), [200, 100, 200]);
   assert.equal(notification.options.icon, "/icon-192.png");
@@ -82,8 +99,42 @@ test("push notifications group by booking and include persistent tray metadata",
       type: "NEW_MESSAGE",
       booking_id: "booking-1",
       message_id: "message-1",
+      messageId: "message-1",
     },
   );
+  assert.deepEqual(worker.badgeCalls, [["set", 7]]);
+
+  await dispatch(worker.handlers.get("push"), {
+    data: {
+      json: () => ({
+        type: "NEW_MESSAGE",
+        booking_id: "booking-1",
+        message_id: "message-2",
+        total_unread_count: 8,
+      }),
+    },
+  });
+  assert.equal(worker.shownNotifications[1].options.tag, "msg-message-2");
+});
+
+test("push notifications clear the app badge at zero and tolerate unsupported badge APIs", async () => {
+  const worker = createServiceWorker();
+  await dispatch(worker.handlers.get("push"), {
+    data: {
+      json: () => ({
+        id: "notification-1",
+        type: "NEW_REQUEST",
+        total_unread_count: 0,
+      }),
+    },
+  });
+  assert.deepEqual(worker.badgeCalls, [["clear"]]);
+
+  const unsupported = createServiceWorker({ badgeSupport: false });
+  await dispatch(unsupported.handlers.get("push"), {
+    data: { json: () => ({ total_unread_count: 2 }) },
+  });
+  assert.deepEqual(unsupported.badgeCalls, []);
 });
 
 test("notification clicks focus the app and route with the notification id", async () => {

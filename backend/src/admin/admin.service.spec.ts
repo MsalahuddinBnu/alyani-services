@@ -6,6 +6,42 @@ import { AdminService } from './admin.service.js';
 import { KycDecision } from './dto/review-kyc.dto.js';
 
 describe('AdminService commission controls', () => {
+  it('unlocks providers without clearing their commission balance or picked count', async () => {
+    const database = {
+      query: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            user_id: 'provider-id',
+            is_locked: false,
+            is_online: false,
+            wallet_balance_pkr: '125.50',
+            picked_customers_count: 7,
+          },
+        ],
+      }),
+    };
+    const service = new AdminService(
+      database as never as DatabaseService,
+      {} as NotificationsService,
+      {} as WalletService,
+    );
+
+    await expect(
+      service.setProviderLock('provider-id', false),
+    ).resolves.toMatchObject({
+      wallet_balance_pkr: 125.5,
+      picked_customers_count: 7,
+      is_locked: false,
+      is_online: false,
+    });
+    expect(database.query.mock.calls[0]?.[0]).not.toContain(
+      'wallet_balance_pkr =',
+    );
+    expect(database.query.mock.calls[0]?.[0]).not.toContain(
+      'picked_customers_count =',
+    );
+  });
+
   it('does not unblock a provider with outstanding commission', async () => {
     const client = {
       query: vi.fn().mockResolvedValueOnce({

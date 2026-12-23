@@ -17,6 +17,12 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 interface ProviderProfileRow extends QueryResultRow {
   is_locked: boolean;
   is_verified: boolean;
+  skills_locked: boolean;
+}
+
+interface ProviderOnboardingStatusRow extends QueryResultRow {
+  onboarding_complete: boolean;
+  is_verified: boolean;
 }
 
 interface ProviderStatusRow extends QueryResultRow {
@@ -124,15 +130,70 @@ export class ProvidersService {
         'Full name and city must each contain at least two non-space characters.',
       );
     }
+    if (
+      onboarding.category_ids !== undefined &&
+      onboarding.category_id !== undefined
+    ) {
+      throw new BadRequestException(
+        'Provide category_ids or the legacy category_id, not both.',
+      );
+    }
+    const categoryIds =
+      onboarding.category_ids ??
+      (onboarding.category_id === undefined ? [] : [onboarding.category_id]);
+    if (
+      categoryIds.length < 1 ||
+      categoryIds.length > 2 ||
+      new Set(categoryIds).size !== categoryIds.length
+    ) {
+      throw new BadRequestException(
+        'Choose one or two distinct primary service skills.',
+      );
+    }
 
     try {
       return await this.database.transaction(async (client) => {
-        const categoryResult = await client.query<CategoryRow>(
-          `SELECT id FROM public.service_categories WHERE id = $1`,
-          [onboarding.category_id],
+        const onboardingStatusResult =
+          await client.query<ProviderOnboardingStatusRow>(
+            `SELECT onboarding_complete, is_verified
+             FROM public.provider_profiles
+             WHERE user_id = $1
+             FOR UPDATE`,
+            [user.id],
+          );
+        const onboardingStatus = onboardingStatusResult.rows[0];
+        if (!onboardingStatus) {
+          throw new NotFoundException('Provider profile was not found.');
+        }
+        const existingKyc = await client.query<{ id: string }>(
+          `SELECT id
+           FROM public.kyc_and_disputes
+           WHERE user_id = $1
+             AND record_type = 'kyc_doc'
+             AND status IN ('pending', 'approved', 'rejected')
+           LIMIT 1`,
+          [user.id],
         );
-        if (!categoryResult.rows[0]) {
-          throw new BadRequestException('Select a valid service category.');
+        if (
+          onboardingStatus.onboarding_complete ||
+          onboardingStatus.is_verified ||
+          existingKyc.rows.length > 0
+        ) {
+          throw new ConflictException(
+            'Provider onboarding and service skills are locked after KYC submission.',
+          );
+        }
+
+        const categoryResult = await client.query<CategoryRow>(
+          `SELECT id
+           FROM public.service_categories
+           WHERE id = ANY($1::int[]) AND is_active = TRUE`,
+          [categoryIds],
+        );
+        if (categoryResult.rowCount !== categoryIds.length) {
+          throw new BadRequestException(
+            'All selected skills must be active service categories.',
+          );
         }
 
         const phoneOwner = await client.query<ProviderUserRow>(
@@ -188,8 +249,8 @@ export class ProvidersService {
         );
         await client.query(
           `INSERT INTO public.provider_services (provider_id, category_id)
-           VALUES ($1, $2)`,
-          [user.id, onboarding.category_id],
+           SELECT $1, unnest($2::int[])`,
+          [user.id, categoryIds],
         );
         await client.query(
           `UPDATE public.kyc_and_disputes
@@ -250,8 +311,20 @@ export class ProvidersService {
 
     return this.database.transaction(async (client) => {
       const profileResult = await client.query<ProviderProfileRow>(
-        `SELECT is_locked, is_verified FROM public.provider_profiles
-         WHERE user_id = $1 FOR UPDATE`,
+        `SELECT profile.is_locked, profile.is_verified,
+                (
+                  profile.is_verified
+                  OR EXISTS (
+                    SELECT 1
+                    FROM public.kyc_and_disputes AS kyc
+                    WHERE kyc.user_id = profile.user_id
+                      AND kyc.record_type = 'kyc_doc'
+                      AND kyc.status IN ('pending', 'approved', 'rejected')
+                  )
+                ) AS skills_locked
+         FROM public.provider_profiles AS profile
+         WHERE profile.user_id = $1
+         FOR UPDATE`,
         [user.id],
       );
       const profile = profileResult.rows[0];
@@ -268,7 +341,35 @@ export class ProvidersService {
       }
 
       const categoryIds = update.category_ids;
-      if (categoryIds !== undefined && categoryIds.length > 0) {
+      if (
+        categoryIds !== undefined &&
+        (categoryIds.length < 1 ||
+          categoryIds.length > 2 ||
+          new Set(categoryIds).size !== categoryIds.length)
+      ) {
+        throw new BadRequestException(
+          'Choose one or two distinct primary service skills.',
+        );
+      }
+      if (categoryIds !== undefined && profile.skills_locked) {
+        const currentCategories = await client.query<CategoryRow>(
+          `SELECT category_id AS id
+           FROM public.provider_services
+           WHERE provider_id = $1
+           ORDER BY category_id ASC`,
+          [user.id],
+        );
+        const currentIds = currentCategories.rows.map((category) => category.id);
+        const requestedIds = [...categoryIds].sort((a, b) => a - b);
+        if (
+          currentIds.length !== requestedIds.length ||
+          currentIds.some((id, index) => id !== requestedIds[index])
+        ) {
+          throw new ForbiddenException(
+            'Service skills are locked after KYC submission; request an admin change.',
+          );
+        }
+      } else if (categoryIds !== undefined) {
         const categories = await client.query<CategoryRow>(
           `SELECT id FROM public.service_categories
            WHERE id = ANY($1::int[])`,
@@ -311,7 +412,7 @@ export class ProvidersService {
         throw new NotFoundException('Provider profile was not found.');
       }
 
-      if (categoryIds !== undefined) {
+      if (categoryIds !== undefined && !profile.skills_locked) {
         await client.query(
           'DELETE FROM public.provider_services WHERE provider_id = $1',
           [user.id],

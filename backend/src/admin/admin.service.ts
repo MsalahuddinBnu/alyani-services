@@ -30,6 +30,7 @@ interface AdminProviderRow extends QueryResultRow {
   user_id: string;
   full_name: string;
   phone: string | null;
+  category_ids: number[];
   wallet_balance_pkr: string;
   picked_customers_count: number;
   commission_block_limit_pkr: string | null;
@@ -39,6 +40,18 @@ interface AdminProviderRow extends QueryResultRow {
   is_verified: boolean;
   is_locked: boolean;
   is_online: boolean;
+}
+
+interface ProviderLockRow extends QueryResultRow {
+  user_id: string;
+  is_locked: boolean;
+  is_online: boolean;
+  wallet_balance_pkr: string;
+  picked_customers_count: number;
+}
+
+interface ServiceCategoryIdRow extends QueryResultRow {
+  id: number;
 }
 
 interface CommissionSettingsRow extends QueryResultRow {
@@ -135,6 +148,12 @@ export class AdminService {
                 AS commission_block_limit_pkr_override,
               profile.commission_block_limit_picked_count
                 AS commission_block_limit_picked_count_override,
+              ARRAY(
+                SELECT provider_service.category_id
+                FROM public.provider_services AS provider_service
+                WHERE provider_service.provider_id = profile.user_id
+                ORDER BY provider_service.category_id ASC
+              ) AS category_ids,
               profile.is_verified, profile.is_locked, profile.is_online
        FROM public.provider_profiles AS profile
        JOIN public.users AS users ON users.id = profile.user_id
@@ -189,6 +208,79 @@ export class AdminService {
 
   settleProvider(userId: string, payment: SettleWalletDto) {
     return this.walletService.settleProvider(userId, payment);
+  }
+
+  settleAndUnlockProvider(userId: string, payment: SettleWalletDto) {
+    return this.walletService.settleAndUnlockProvider(userId, payment);
+  }
+
+  async setProviderLock(userId: string, isLocked: boolean) {
+    const result = await this.database.query<ProviderLockRow>(
+      `UPDATE public.provider_profiles
+       SET is_locked = $2,
+           is_online = CASE WHEN $2 THEN FALSE ELSE is_online END,
+           updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING user_id, is_locked, is_online, wallet_balance_pkr,
+                 picked_customers_count`,
+      [userId, isLocked],
+    );
+    const profile = result.rows[0];
+    if (!profile) {
+      throw new NotFoundException('Provider profile was not found.');
+    }
+    return {
+      ...profile,
+      wallet_balance_pkr: Number(profile.wallet_balance_pkr),
+    };
+  }
+
+  async updateProviderSkills(userId: string, categoryIds: number[]) {
+    if (
+      categoryIds.length < 1 ||
+      categoryIds.length > 2 ||
+      new Set(categoryIds).size !== categoryIds.length
+    ) {
+      throw new BadRequestException(
+        'Choose one or two distinct primary service skills.',
+      );
+    }
+    return this.database.transaction(async (client) => {
+      const provider = await client.query<ProviderLockRow>(
+        `SELECT user_id, is_locked, is_online, wallet_balance_pkr,
+                picked_customers_count
+         FROM public.provider_profiles
+         WHERE user_id = $1
+         FOR UPDATE`,
+        [userId],
+      );
+      if (!provider.rows[0]) {
+        throw new NotFoundException('Provider profile was not found.');
+      }
+
+      const categories = await client.query<ServiceCategoryIdRow>(
+        `SELECT id
+         FROM public.service_categories
+         WHERE id = ANY($1::int[]) AND is_active = TRUE`,
+        [categoryIds],
+      );
+      if (categories.rowCount !== categoryIds.length) {
+        throw new BadRequestException(
+          'All selected skills must be active service categories.',
+        );
+      }
+
+      await client.query(
+        `DELETE FROM public.provider_services WHERE provider_id = $1`,
+        [userId],
+      );
+      await client.query(
+        `INSERT INTO public.provider_services (provider_id, category_id)
+         SELECT $1, unnest($2::int[])`,
+        [userId, categoryIds],
+      );
+      return { user_id: userId, category_ids: categoryIds };
+    });
   }
 
   async updateCategoryCommission(

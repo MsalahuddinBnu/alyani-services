@@ -27,9 +27,18 @@ Configure the mobile app's deployed origin as an authorized JavaScript origin
 for that OAuth client.
 
 Customers and providers sign in with Google. New providers must submit their
-full name, phone, city, one of the service categories, and 13-digit CNIC number.
-The backend records the application as pending; providers stay offline until
-Admin approves the KYC in admin-web. No CNIC photo is requested or stored.
+full name, phone, city, one or two primary service skills, and 13-digit CNIC
+number. The backend records the application as pending; providers stay offline
+until Admin approves the KYC in admin-web. Skills are read-only after KYC
+submission and can only be changed by an admin. No CNIC photo is requested or
+stored.
+
+For the locked-provider commission payment card, configure
+`NEXT_PUBLIC_JAZZCASH_ACCOUNT`, `NEXT_PUBLIC_EASYPAISA_ACCOUNT`, and
+`NEXT_PUBLIC_COMMISSION_WHATSAPP` in the mobile app's deployment environment.
+Use only verified receiving-account details and a WhatsApp number in
+international format without `+` or spaces. Leave values empty to show an
+explicit support/contact fallback instead of invented payment details.
 
 For local development only, set `DEV_AUTH_BYPASS=true` in the backend
 environment to expose the quick dev login button. The backend disables that

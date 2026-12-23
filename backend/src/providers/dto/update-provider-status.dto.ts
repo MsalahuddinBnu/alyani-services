@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
@@ -40,6 +42,8 @@ export class UpdateProviderStatusDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsArray()
   @ArrayUnique()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2)
   @Type(() => Number)
   @IsInt({ each: true })
   @Min(1, { each: true })

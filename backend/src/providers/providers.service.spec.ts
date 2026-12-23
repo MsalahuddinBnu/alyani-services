@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from '../auth/auth.types.js';
@@ -13,7 +13,7 @@ describe('ProvidersService', () => {
   const onboarding = {
     full_name: 'Alyani Provider',
     phone: '+923001234567',
-    category_id: 17,
+    category_ids: [17],
     city: 'Lahore',
     cnic_number: '3520212345671',
   };
@@ -22,12 +22,25 @@ describe('ProvidersService', () => {
     const client = {
       query: vi
         .fn()
-        .mockResolvedValueOnce({ rows: [{ id: onboarding.category_id }] })
+        .mockResolvedValueOnce({
+          rows: [{ onboarding_complete: false, is_verified: false }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 17 }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [{ id: provider.id }] })
         .mockResolvedValueOnce({
-          rows: [{ onboarding_complete: true, is_verified: false }],
+          rows: [
+            {
+              onboarding_complete: true,
+              is_verified: false,
+              is_locked: false,
+              city: onboarding.city,
+              lat: null,
+              lng: null,
+            },
+          ],
         })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
@@ -67,11 +80,71 @@ describe('ProvidersService', () => {
       expect.stringContaining('doc_or_issue_type'),
       [provider.id, onboarding.cnic_number],
     );
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('SELECT $1, unnest($2::int[])'),
+      [provider.id, onboarding.category_ids],
+    );
     expect(notifications.notifyAdmins).toHaveBeenCalledOnce();
   });
 
+  it('rejects duplicate or more than two onboarding skills before database access', async () => {
+    const database = { transaction: vi.fn() };
+    const service = new ProvidersService(
+      database as never as DatabaseService,
+      { notifyAdmins: vi.fn() } as never as NotificationsService,
+    );
+
+    await expect(
+      service.completeOnboarding(provider, {
+        ...onboarding,
+        category_ids: [17, 17],
+      }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.completeOnboarding(provider, {
+        ...onboarding,
+        category_ids: [17, 18, 19],
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(database.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects provider skill changes after KYC submission', async () => {
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ is_locked: false, is_verified: false, skills_locked: true }],
+        })
+        .mockResolvedValueOnce({ rows: [{ id: 17 }] }),
+    };
+    const database = {
+      transaction: (work: (client: never) => Promise<unknown>) =>
+        work(client as never),
+    };
+    const service = new ProvidersService(
+      database as never as DatabaseService,
+      { notifyAdmins: vi.fn() } as never as NotificationsService,
+    );
+
+    await expect(
+      service.updateStatus(provider, {
+        category_ids: [18],
+      }),
+    ).rejects.toThrow(ForbiddenException);
+    expect(client.query).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects onboarding for a category that does not exist', async () => {
-    const client = { query: vi.fn().mockResolvedValue({ rows: [] }) };
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ onboarding_complete: false, is_verified: false }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 }),
+    };
     const database = {
       transaction: (work: (client: never) => Promise<unknown>) =>
         work(client as never),
@@ -84,7 +157,7 @@ describe('ProvidersService', () => {
     await expect(
       service.completeOnboarding(provider, onboarding),
     ).rejects.toThrow(BadRequestException);
-    expect(client.query).toHaveBeenCalledOnce();
+    expect(client.query).toHaveBeenCalledTimes(3);
   });
 
   it('rejects names and cities that become too short after trimming', async () => {

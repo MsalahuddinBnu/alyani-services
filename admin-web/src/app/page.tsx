@@ -68,6 +68,7 @@ type AdminProvider = {
   user_id: string;
   full_name: string;
   phone: string | null;
+  category_ids: number[];
   wallet_balance_pkr: number;
   picked_customers_count: number;
   commission_block_limit_pkr: number | null;
@@ -444,6 +445,9 @@ export default function Home() {
   const [providerEdits, setProviderEdits] = useState<
     Record<string, ProviderEdit>
   >({});
+  const [providerSkillEdits, setProviderSkillEdits] = useState<
+    Record<string, number[]>
+  >({});
   const [settlementEdits, setSettlementEdits] = useState<
     Record<string, SettlementEdit>
   >({});
@@ -460,6 +464,7 @@ export default function Home() {
     setCommissionSettingsEdit(null);
     setPendingKyc([]);
     setProviders([]);
+    setProviderSkillEdits({});
     setBookings([]);
     setNotice("");
   }, []);
@@ -519,6 +524,14 @@ export default function Home() {
         });
         setPendingKyc(nextKyc);
         setProviders(nextProviders);
+        setProviderSkillEdits(
+          Object.fromEntries(
+            nextProviders.map((provider) => [
+              provider.user_id,
+              provider.category_ids,
+            ]),
+          ),
+        );
         setBookings(nextBookings);
         setCategoryEdits(
           Object.fromEntries(
@@ -793,7 +806,7 @@ export default function Home() {
   async function toggleProviderLock(provider: AdminProvider) {
     await runAction(async () => {
       await apiRequest(
-        `/admin/providers/${provider.user_id}/commission-limits`,
+        `/admin/providers/${provider.user_id}/lock`,
         token ?? undefined,
         {
           method: "PATCH",
@@ -802,6 +815,22 @@ export default function Home() {
       );
       setReloadVersion((version) => version + 1);
     }, provider.is_locked ? "Provider unlocked." : "Provider locked.");
+  }
+
+  async function saveProviderSkills(providerId: string) {
+    const categoryIds = providerSkillEdits[providerId];
+    if (!categoryIds) return;
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/providers/${providerId}/skills`,
+        token ?? undefined,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ category_ids: categoryIds }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, "Provider service skills saved by admin.");
   }
 
   async function settleProvider(providerId: string) {
@@ -822,6 +851,26 @@ export default function Home() {
       );
       setReloadVersion((version) => version + 1);
     }, "Settlement recorded and wallet refreshed.");
+  }
+
+  async function settleAndUnlockProvider(provider: AdminProvider) {
+    const settlement = settlementEdits[provider.user_id];
+    if (!settlement) return;
+    await runAction(async () => {
+      await apiRequest(
+        `/admin/providers/${provider.user_id}/settle-and-unlock`,
+        token ?? undefined,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            amount_pkr: Number(settlement.amount_pkr),
+            payment_method: settlement.payment_method,
+            payment_reference: settlement.payment_reference.trim(),
+          }),
+        },
+      );
+      setReloadVersion((version) => version + 1);
+    }, "Full payment recorded; provider unlocked and picked count reset.");
   }
 
   if (!token) {
@@ -1494,6 +1543,9 @@ export default function Home() {
                     {providers.map((provider) => {
                       const edit = providerEdits[provider.user_id];
                       const settlement = settlementEdits[provider.user_id];
+                      const skillIds =
+                        providerSkillEdits[provider.user_id] ??
+                        provider.category_ids;
                       return (
                         <article className="p-5 sm:p-6" key={provider.user_id}>
                           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1508,6 +1560,69 @@ export default function Home() {
                                 {statusPill(provider.is_verified, "Verified", "Unverified")}
                                 {statusPill(provider.is_locked, "Locked", "Unlocked")}
                                 {statusPill(provider.is_online, "Online", "Offline")}
+                              </div>
+                              <div className="mt-4 max-w-2xl">
+                                <p className="mb-2 text-xs font-semibold text-slate-400">
+                                  Admin-approved service skills · choose 1–2
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                  {categories.map((category) => {
+                                    const selected = skillIds.includes(category.id);
+                                    const disabled =
+                                      !selected &&
+                                      (!category.is_active || skillIds.length >= 2);
+                                    return (
+                                      <button
+                                        aria-pressed={selected}
+                                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                                          selected
+                                            ? "border-[#00F5D4]/60 bg-[#00F5D4]/10 text-[#00F5D4]"
+                                            : "border-white/10 text-slate-400 hover:border-white/25"
+                                        }`}
+                                        disabled={disabled || busy}
+                                        key={category.id}
+                                        onClick={() =>
+                                          setProviderSkillEdits((current) => {
+                                            const selectedIds =
+                                              current[provider.user_id] ??
+                                              provider.category_ids;
+                                            const nextIds = selected
+                                              ? selectedIds.filter(
+                                                  (id) => id !== category.id,
+                                                )
+                                              : [...selectedIds, category.id];
+                                            return {
+                                              ...current,
+                                              [provider.user_id]: nextIds,
+                                            };
+                                          })
+                                        }
+                                        type="button"
+                                      >
+                                        {selected ? "✓ " : ""}
+                                        {category.name_en}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <button
+                                  className="mt-2 rounded-lg border border-[#00F5D4]/25 px-3 py-2 text-xs font-semibold text-[#00F5D4] transition hover:bg-[#00F5D4]/10 disabled:opacity-50"
+                                  disabled={
+                                    busy ||
+                                    skillIds.length < 1 ||
+                                    skillIds.length > 2 ||
+                                    skillIds.length === provider.category_ids.length &&
+                                      skillIds.every((id, index) =>
+                                        id === provider.category_ids[index],
+                                      )
+                                  }
+                                  onClick={() =>
+                                    void saveProviderSkills(provider.user_id)
+                                  }
+                                  type="button"
+                                >
+                                  Approve skill changes
+                                </button>
                               </div>
                             </div>
                             <div className="grid min-w-[220px] grid-cols-2 gap-3 text-right">
@@ -1615,19 +1730,17 @@ export default function Home() {
                                     : "border border-rose-300/20 text-rose-200 hover:bg-rose-300/10"
                                 }`}
                                 disabled={
-                                  busy ||
-                                  (provider.is_locked &&
-                                    provider.wallet_balance_pkr > 0)
+                                  busy
                                 }
                                 onClick={() => void toggleProviderLock(provider)}
                                 type="button"
                               >
                                 {provider.is_locked
-                                  ? "Unblock & reset count"
+                                  ? "Unlock Provider"
                                   : "Lock"}
                               </button>
                             </div>
-                            <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(130px,1fr)_auto]">
+                            <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(130px,1fr)_auto_auto]">
                               <input
                                 aria-label="Settlement amount in PKR"
                                 className="min-w-0 rounded-lg border border-white/10 bg-[#0A1424] px-3 py-2.5 text-sm text-white outline-none focus:border-[#00F5D4]/50"
@@ -1692,6 +1805,27 @@ export default function Home() {
                               >
                                 Record settlement
                               </button>
+                              {provider.is_locked && (
+                                <button
+                                  className="rounded-lg bg-[#00F5D4] px-3 py-2.5 text-xs font-bold text-[#04101C] transition hover:bg-[#50ffe5] disabled:opacity-50"
+                                  disabled={
+                                    busy ||
+                                    provider.wallet_balance_pkr <= 0 ||
+                                    !settlement?.amount_pkr ||
+                                    !settlement.payment_reference.trim() ||
+                                    Math.abs(
+                                      Number(settlement.amount_pkr) -
+                                        provider.wallet_balance_pkr,
+                                    ) > 0.005
+                                  }
+                                  onClick={() =>
+                                    void settleAndUnlockProvider(provider)
+                                  }
+                                  type="button"
+                                >
+                                  Settle &amp; Unlock
+                                </button>
+                              )}
                             </div>
                           </div>
                         </article>

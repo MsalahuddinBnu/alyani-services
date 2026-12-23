@@ -85,7 +85,9 @@ describe('NotificationsService', () => {
       const clientQuery = vi
         .fn()
         .mockResolvedValueOnce({ rows: [{ id: 'notification-1' }] })
-        .mockResolvedValueOnce({ rows: [{ unread_count: 1 }] });
+        .mockResolvedValueOnce({
+          rows: [{ unread_notifications: 1, unread_chat_messages: 2 }],
+        });
       const client = { query: clientQuery } as unknown as PoolClient;
       let finishPush!: () => void;
       const pushPending = new Promise<void>((resolve) => {
@@ -132,6 +134,9 @@ describe('NotificationsService', () => {
           endpoint: 'https://push.example/subscription',
         }),
         expect.stringContaining(`"type":"${type}"`),
+      );
+      expect(sendNotification.mock.calls[0]?.[1]).toContain(
+        '"total_unread_count":3',
       );
     },
   );

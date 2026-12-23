@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Post,
   Patch,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { AdminOnlyGuard } from '../auth/admin-only.guard.js';
@@ -23,6 +24,7 @@ import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { DeleteBookingsDto } from './dto/delete-bookings.dto.js';
+import { ModerateReviewDto } from './dto/moderate-review.dto.js';
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, AdminOnlyGuard)
@@ -139,5 +141,19 @@ export class AdminController {
     @Body() review: ReviewKycDto,
   ) {
     return this.adminService.reviewKyc(recordId, review);
+  }
+
+  @Get('reviews')
+  getReviews(@Query('status') status?: string) {
+    return this.adminService.getReviews(status);
+  }
+
+  @Patch('reviews/:reviewId/moderation')
+  moderateReview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('reviewId', ParseUUIDPipe) reviewId: string,
+    @Body() moderation: ModerateReviewDto,
+  ) {
+    return this.adminService.moderateReview(reviewId, user.id, moderation);
   }
 }

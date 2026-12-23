@@ -10,17 +10,21 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Get, Patch, Post, Query, UseGuards, } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, } from '@nestjs/common';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { ListReviewsQueryDto } from '../reviews/dto/list-reviews.dto.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
 import { NearbyProvidersDto } from './dto/nearby-providers.dto.js';
 import { UpdateProviderStatusDto } from './dto/update-provider-status.dto.js';
 import { ProviderOnboardingDto } from './dto/provider-onboarding.dto.js';
 import { ProvidersService } from './providers.service.js';
 let ProvidersController = class ProvidersController {
     providersService;
-    constructor(providersService) {
+    reviewsService;
+    constructor(providersService, reviewsService) {
         this.providersService = providersService;
+        this.reviewsService = reviewsService;
     }
     completeOnboarding(user, onboarding) {
         return this.providersService.completeOnboarding(user, onboarding);
@@ -33,6 +37,9 @@ let ProvidersController = class ProvidersController {
     }
     findNearby(query) {
         return this.providersService.findNearby(query);
+    }
+    getProviderReviews(providerId, query) {
+        return this.reviewsService.getPublicProviderReviews(providerId, query);
     }
 };
 __decorate([
@@ -68,9 +75,18 @@ __decorate([
     __metadata("design:paramtypes", [NearbyProvidersDto]),
     __metadata("design:returntype", void 0)
 ], ProvidersController.prototype, "findNearby", null);
+__decorate([
+    Get(':providerId/reviews'),
+    __param(0, Param('providerId', ParseUUIDPipe)),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, ListReviewsQueryDto]),
+    __metadata("design:returntype", void 0)
+], ProvidersController.prototype, "getProviderReviews", null);
 ProvidersController = __decorate([
     Controller('providers'),
-    __metadata("design:paramtypes", [ProvidersService])
+    __metadata("design:paramtypes", [ProvidersService,
+        ReviewsService])
 ], ProvidersController);
 export { ProvidersController };
 //# sourceMappingURL=providers.controller.js.map

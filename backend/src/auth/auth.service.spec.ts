@@ -5,9 +5,12 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from './auth.types.js';
 import { AuthService } from './auth.service.js';
+import { RequestOtpDto } from './dto/request-otp.dto.js';
 import { GoogleTokenVerifier } from './google-token-verifier.js';
 import type { UserProfile } from './auth.service.js';
 
@@ -369,10 +372,6 @@ describe('AuthService', () => {
   });
 
   it('validates strict Pakistani mobile formats on OTP DTOs', async () => {
-    const { plainToInstance } = await import('class-transformer');
-    const { validate } = await import('class-validator');
-    const { RequestOtpDto } = await import('./dto/request-otp.dto.js');
-
     expect(
       await validate(
         plainToInstance(RequestOtpDto, {

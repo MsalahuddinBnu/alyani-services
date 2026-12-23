@@ -73,4 +73,17 @@ export class NotificationsController {
   ) {
     return this.notifications.removePushSubscription(user.id, endpoint);
   }
+
+  @Delete()
+  deleteAll(@CurrentUser() user: AuthenticatedUser) {
+    return this.notifications.deleteAll(user.id);
+  }
+
+  @Delete(':id')
+  deleteOne(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) notificationId: string,
+  ) {
+    return this.notifications.deleteOne(user.id, notificationId);
+  }
 }

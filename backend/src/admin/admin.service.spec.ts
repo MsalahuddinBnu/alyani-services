@@ -259,4 +259,76 @@ describe('AdminService commission controls', () => {
       ['booking-2'],
     );
   });
+
+  it('moderates reviews with audit trail and recalculates provider rating without altering star rating', async () => {
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'review-1',
+              provider_id: 'provider-1',
+              rating: 2,
+              moderation_status: 'reported',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              total_reviews: 2,
+              average_rating: '4.50',
+              star_1: 0,
+              star_2: 0,
+              star_3: 0,
+              star_4: 1,
+              star_5: 1,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+
+    const service = new AdminService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(client as never),
+      } as never as DatabaseService,
+      {} as NotificationsService,
+      {} as WalletService,
+    );
+
+    const moderated = await service.moderateReview('review-1', 'admin-1', {
+      status: 'hidden',
+      reason: 'Abusive language',
+    });
+
+    expect(moderated).toEqual({
+      review_id: 'review-1',
+      rating: 2,
+      moderation_status: 'hidden',
+      moderation_reason: 'Abusive language',
+      provider_rating: {
+        average_rating: 4.5,
+        total_reviews: 2,
+        rating_distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 1 },
+      },
+    });
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO public.provider_review_moderation_audit'),
+      ['review-1', 'admin-1', 'reported', 'hidden', 'Abusive language'],
+    );
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('SET average_rating = $2::numeric'),
+      [
+        'provider-1',
+        '4.50',
+        2,
+        JSON.stringify({ '1': 0, '2': 0, '3': 0, '4': 1, '5': 1 }),
+      ],
+    );
+  });
 });

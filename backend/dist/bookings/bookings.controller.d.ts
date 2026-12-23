@@ -49,6 +49,17 @@ export declare class BookingsController {
         pickup_lng: number | null;
         offered_price_pkr: number;
         photo_urls: string[];
+        provider_average_rating: number;
+        provider_total_reviews: number;
+        my_review: {
+            id: string;
+            booking_id: string;
+            rating: number;
+            review_text: string | null;
+            moderation_status: string;
+            created_at: Date | null;
+            updated_at: Date | null;
+        } | null;
         agreed_price_pkr: number | null;
         quoted_price_pkr: number | null;
         id: string;
@@ -67,11 +78,18 @@ export declare class BookingsController {
         description: string;
         work_notes: string | null;
         quote_approved: boolean;
+        expires_at?: Date | null;
         created_at: Date;
         customer_name: string;
         provider_name: string | null;
         provider_phone: string | null;
         provider_is_verified: boolean | null;
+        review_id?: string | null;
+        review_rating?: number | null;
+        review_text?: string | null;
+        review_moderation_status?: string | null;
+        review_created_at?: Date | null;
+        review_updated_at?: Date | null;
     }[]>;
     requestProvider(user: AuthenticatedUser, bookingId: string, request: RequestProviderDto): Promise<{
         booking_id: string;
@@ -106,6 +124,10 @@ export declare class BookingsController {
         booking_id: string;
         provider_id: string;
         agreed_price_pkr: number;
+        status: string;
+    }>;
+    declineJob(user: AuthenticatedUser, bookingId: string): Promise<{
+        booking_id: string;
         status: string;
     }>;
     updateStatus(user: AuthenticatedUser, bookingId: string, update: UpdateBookingStatusDto): Promise<any>;

@@ -15,6 +15,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { ProvidersModule } from './providers/providers.module.js';
+import { ReviewsModule } from './reviews/reviews.module.js';
 import { ChatAndKycModule } from './social/chat-and-kyc.module.js';
 import { WalletModule } from './wallet/wallet.module.js';
 let AppModule = class AppModule {
@@ -33,6 +34,7 @@ AppModule = __decorate([
             HealthModule,
             NotificationsModule,
             ProvidersModule,
+            ReviewsModule,
             WalletModule,
             AdminModule,
             ChatAndKycModule,

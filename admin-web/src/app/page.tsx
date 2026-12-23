@@ -109,12 +109,41 @@ type AdminNotification = {
   created_at: string;
 };
 
+type AdminReviewAuditItem = {
+  id: string;
+  previous_status: string;
+  new_status: string;
+  reason: string | null;
+  created_at: string;
+};
+
+type AdminReview = {
+  id: string;
+  booking_id: string;
+  provider_id: string;
+  category_name: string;
+  booking_city: string | null;
+  customer_label: string;
+  provider_name: string;
+  provider_average_rating: number;
+  provider_total_reviews: number;
+  rating: number;
+  review_text: string | null;
+  is_verified: boolean;
+  moderation_status: "active" | "hidden" | "reported";
+  moderation_reason: string | null;
+  moderated_at: string | null;
+  created_at: string;
+  updated_at: string;
+  audit_trail: AdminReviewAuditItem[];
+};
+
 type AuthResponse = {
   access_token: string;
   user: { phone: string; full_name: string };
 };
 
-type DashboardTab = "kyc" | "pricing" | "providers" | "bookings";
+type DashboardTab = "kyc" | "pricing" | "providers" | "bookings" | "reviews";
 type CategoryEdit = {
   commission_rate_pct: string;
   base_visit_fee_pkr: string;
@@ -209,8 +238,30 @@ function AdminNotificationCenter({ token }: { token: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [banner, setBanner] = useState<AdminNotification | null>(null);
   const [error, setError] = useState("");
+  const drawerContainerRef = useRef<HTMLDivElement | null>(null);
   const seenIds = useRef(new Set<string>());
   const hasLoaded = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        drawerContainerRef.current &&
+        !drawerContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -308,13 +359,49 @@ function AdminNotificationCenter({ token }: { token: string }) {
     }
   }
 
+  async function deleteNotification(notificationId: string) {
+    try {
+      await apiRequest(`/notifications/${notificationId}`, token, {
+        method: "DELETE",
+      });
+      setNotifications((current) =>
+        current.filter((item) => item.id !== notificationId),
+      );
+      setBanner((current) =>
+        current?.id === notificationId ? null : current,
+      );
+      setError("");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not delete notification.",
+      );
+    }
+  }
+
+  async function clearAllNotifications() {
+    try {
+      await apiRequest("/notifications", token, { method: "DELETE" });
+      setNotifications([]);
+      setBanner(null);
+      setError("");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not clear notifications.",
+      );
+    }
+  }
+
   const unreadCount = notifications.filter(
     (notification) => !notification.is_read,
   ).length;
 
   return (
     <>
-      <div className="relative">
+      <div className="relative" ref={drawerContainerRef}>
         <button
           aria-expanded={isOpen}
           aria-label={`Notifications: ${unreadCount}`}
@@ -346,9 +433,18 @@ function AdminNotificationCenter({ token }: { token: string }) {
         </button>
         {isOpen && (
           <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#080C21] text-left shadow-2xl">
-            <h2 className="border-b border-white/[0.08] px-4 py-3 text-sm font-semibold">
-              Notifications
-            </h2>
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+              <h2 className="text-sm font-semibold">Notifications</h2>
+              {notifications.length > 0 && (
+                <button
+                  className="rounded-lg border border-rose-400/25 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/15"
+                  onClick={() => void clearAllNotifications()}
+                  type="button"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
             {error && (
               <p className="px-4 py-3 text-xs text-rose-200" role="alert">
                 {error}
@@ -361,9 +457,12 @@ function AdminNotificationCenter({ token }: { token: string }) {
             ) : (
               <ul className="max-h-80 divide-y divide-white/[0.07] overflow-y-auto">
                 {notifications.map((notification) => (
-                  <li className="px-4 py-3" key={notification.id}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
+                  <li
+                    className={`px-4 py-3 ${notification.is_read ? "opacity-65" : ""}`}
+                    key={notification.id}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold">
                           {notification.title_en}
                         </p>
@@ -371,15 +470,26 @@ function AdminNotificationCenter({ token }: { token: string }) {
                           {notification.body_en}
                         </p>
                       </div>
-                      {!notification.is_read && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!notification.is_read && (
+                          <button
+                            className="text-[11px] font-semibold text-[#818CF8]"
+                            onClick={() => void markAsRead(notification.id)}
+                            type="button"
+                          >
+                            Mark read
+                          </button>
+                        )}
                         <button
-                          className="shrink-0 text-[11px] font-semibold text-[#818CF8]"
-                          onClick={() => void markAsRead(notification.id)}
+                          aria-label="Delete notification"
+                          className="rounded p-1 text-xs text-slate-400 hover:bg-rose-500/15 hover:text-rose-200"
+                          onClick={() => void deleteNotification(notification.id)}
+                          title="Delete notification"
                           type="button"
                         >
-                          Mark read
+                          🗑
                         </button>
-                      )}
+                      </div>
                     </div>
                   </li>
                 ))}
@@ -439,6 +549,13 @@ export default function Home() {
   const [pendingKyc, setPendingKyc] = useState<PendingKyc[]>([]);
   const [providers, setProviders] = useState<AdminProvider[]>([]);
   const [bookings, setBookings] = useState<AdminBooking[]>([]);
+  const [reviews, setReviews] = useState<AdminReview[]>([]);
+  const [reviewStatusFilter, setReviewStatusFilter] = useState<
+    "all" | "reported" | "active" | "hidden"
+  >("all");
+  const [reviewReasonEdits, setReviewReasonEdits] = useState<
+    Record<string, string>
+  >({});
   const [selectedBookingIds, setSelectedBookingIds] = useState<string[]>([]);
   const [bookingStatusFilter, setBookingStatusFilter] = useState<
     "all" | "searching" | "accepted" | "completed" | "cancelled"
@@ -474,6 +591,7 @@ export default function Home() {
     setProviderSkillEdits({});
     setEditingProviderSkills({});
     setBookings([]);
+    setReviews([]);
     setNotice("");
   }, []);
 
@@ -512,12 +630,14 @@ export default function Home() {
           nextKyc,
           nextProviders,
           nextBookings,
+          nextReviews,
           nextCommissionSettings,
         ] = await Promise.all([
           apiRequest<AdminCategory[]>("/admin/categories", token),
           apiRequest<PendingKyc[]>("/admin/kyc/pending", token),
           apiRequest<AdminProvider[]>("/admin/providers", token),
           apiRequest<AdminBooking[]>("/admin/bookings", token),
+          apiRequest<AdminReview[]>("/admin/reviews", token),
           apiRequest<CommissionSettings>("/admin/commission-settings", token),
         ]);
         if (cancelled) return;
@@ -541,6 +661,7 @@ export default function Home() {
           ),
         );
         setBookings(nextBookings);
+        setReviews(nextReviews);
         setCategoryEdits(
           Object.fromEntries(
             nextCategories.map((category) => [
@@ -874,6 +995,24 @@ export default function Home() {
     }, `${bookingIds.length} booking${bookingIds.length === 1 ? "" : "s"} deleted.`);
   }
 
+  async function moderateReview(
+    reviewId: string,
+    status: "active" | "hidden",
+  ) {
+    if (!token) return;
+    const reason = reviewReasonEdits[reviewId]?.trim();
+    await runAction(async () => {
+      await apiRequest(`/admin/reviews/${reviewId}/moderation`, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status,
+          ...(reason ? { reason } : {}),
+        }),
+      });
+      setReloadVersion((version) => version + 1);
+    }, status === "hidden" ? "Review hidden and provider rating recalculated." : "Review restored and provider rating recalculated.");
+  }
+
   async function settleProvider(providerId: string) {
     const settlement = settlementEdits[providerId];
     if (!settlement) return;
@@ -921,7 +1060,7 @@ export default function Home() {
         <div className="pointer-events-none absolute -bottom-48 right-[-8rem] h-[32rem] w-[32rem] rounded-full bg-cyan-500/10 blur-[120px]" />
         <section className="relative w-full max-w-[460px] rounded-3xl border border-white/10 bg-[#0E142F]/90 p-8 shadow-2xl shadow-black/30 sm:p-10">
           <div className="mb-9 flex items-center gap-3">
-            <div className="grid h-12 w-12 place-items-center rounded-2xl border border-[#6366F1]/30 bg-[#6366F1]/10 text-lg font-black text-[#818CF8]">
+            <div className="gemini-spark-logo h-12 w-12 rounded-2xl text-lg font-black text-white">
               A
             </div>
             <div>
@@ -1054,7 +1193,12 @@ export default function Home() {
     { id: "pricing", label: "Commission & pricing", count: categories.length },
     { id: "providers", label: "Providers & wallets", count: providers.length },
     { id: "bookings", label: "Live Bookings", count: bookings.length },
+    { id: "reviews", label: "Reviews Moderation", count: reviews.length },
   ];
+  const visibleReviews =
+    reviewStatusFilter === "all"
+      ? reviews
+      : reviews.filter((review) => review.moderation_status === reviewStatusFilter);
   const visibleBookings =
     bookingStatusFilter === "all"
       ? bookings
@@ -1069,7 +1213,7 @@ export default function Home() {
       <div className="relative mx-auto max-w-[1440px] px-4 py-6 sm:px-7 lg:px-10">
         <header className="mb-8 flex flex-wrap items-center justify-between gap-5 border-b border-white/[0.08] pb-6">
           <div className="flex items-center gap-3">
-            <div className="grid h-11 w-11 place-items-center rounded-2xl border border-[#818CF8]/35 bg-[#6366F1]/15 font-black text-[#C7D2FE] shadow-[0_0_24px_rgba(99,102,241,0.2)]">
+            <div className="gemini-spark-logo h-11 w-11 rounded-2xl font-black text-white">
               A
             </div>
             <div>
@@ -2016,6 +2160,162 @@ export default function Home() {
                         </article>
                       );
                     })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activeTab === "reviews" && (
+              <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0E142F]/90">
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.07] px-5 py-5 sm:px-7">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#A78BFA]">
+                      Trust &amp; safety
+                    </p>
+                    <h1 className="mt-2 text-xl font-semibold">
+                      Customer Reviews Moderation
+                    </h1>
+                  </div>
+                  <p className="text-sm text-slate-500">
+                    Hide or restore flagged reviews with an audit trail; hiding triggers rating recalculation without altering star scores.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 border-b border-white/[0.06] px-5 py-3 sm:px-7">
+                  {(["all", "reported", "active", "hidden"] as const).map(
+                    (status) => (
+                      <button
+                        aria-pressed={reviewStatusFilter === status}
+                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                          reviewStatusFilter === status
+                            ? "border-[#818CF8]/50 bg-[#6366F1]/20 text-[#C7D2FE]"
+                            : "border-white/10 bg-white/[0.03] text-slate-400 hover:text-white"
+                        }`}
+                        key={status}
+                        onClick={() => setReviewStatusFilter(status)}
+                        type="button"
+                      >
+                        {status === "all" ? "All Reviews" : status}
+                      </button>
+                    ),
+                  )}
+                </div>
+                {visibleReviews.length === 0 ? (
+                  <p className="px-6 py-12 text-center text-sm text-slate-500">
+                    No customer reviews match this filter.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/[0.07]">
+                    {visibleReviews.map((review) => (
+                      <article className="p-5 sm:p-6" key={review.id}>
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-white">
+                                {"⭐".repeat(review.rating)} ({review.rating}/5)
+                              </span>
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
+                                  review.moderation_status === "hidden"
+                                    ? "border-rose-400/30 bg-rose-500/15 text-rose-200"
+                                    : review.moderation_status === "reported"
+                                      ? "border-amber-300/35 bg-amber-300/15 text-amber-200"
+                                      : "border-[#6366F1]/30 bg-[#6366F1]/15 text-[#C7D2FE]"
+                                }`}
+                              >
+                                {review.moderation_status}
+                              </span>
+                              <span className="font-mono text-xs text-slate-500">
+                                Booking #{review.booking_id.slice(0, 8)} ·{" "}
+                                {review.category_name}
+                                {review.booking_city ? ` · ${review.booking_city}` : ""}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400">
+                              Customer:{" "}
+                              <span className="font-semibold text-slate-200">
+                                {review.customer_label}
+                              </span>{" "}
+                              → Provider:{" "}
+                              <span className="font-semibold text-[#818CF8]">
+                                {review.provider_name}
+                              </span>{" "}
+                              (
+                              {review.provider_total_reviews > 0
+                                ? `⭐ ${review.provider_average_rating.toFixed(1)} / 5.0 · ${review.provider_total_reviews} reviews`
+                                : "New Provider — No Reviews Yet"}
+                              )
+                            </p>
+                            {review.review_text ? (
+                              <p className="rounded-xl border border-white/[0.07] bg-[#080C21] p-3 text-sm text-slate-200">
+                                {review.review_text}
+                              </p>
+                            ) : (
+                              <p className="text-xs italic text-slate-500">
+                                No written comment submitted.
+                              </p>
+                            )}
+                            {review.moderation_reason && (
+                              <p className="text-xs text-amber-200/90">
+                                Moderation note: {review.moderation_reason}
+                              </p>
+                            )}
+                            {review.audit_trail.length > 0 && (
+                              <div className="space-y-1 pt-1 text-[11px] text-slate-500">
+                                {review.audit_trail.slice(0, 3).map((entry) => (
+                                  <p key={entry.id}>
+                                    Audit: {entry.previous_status} →{" "}
+                                    <span className="text-slate-300">
+                                      {entry.new_status}
+                                    </span>
+                                    {entry.reason ? ` (${entry.reason})` : ""} ·{" "}
+                                    {new Date(entry.created_at).toLocaleString()}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex w-full max-w-xs flex-col gap-2">
+                            <input
+                              aria-label={`Moderation reason for review ${review.id.slice(0, 8)}`}
+                              className="rounded-lg border border-white/10 bg-[#080C21] px-3 py-2 text-xs text-white outline-none focus:border-[#6366F1]/50"
+                              onChange={(event) =>
+                                setReviewReasonEdits((current) => ({
+                                  ...current,
+                                  [review.id]: event.target.value,
+                                }))
+                              }
+                              placeholder="Moderation audit note (optional)"
+                              value={reviewReasonEdits[review.id] ?? ""}
+                            />
+                            <div className="flex gap-2">
+                              {review.moderation_status !== "hidden" ? (
+                                <button
+                                  className="flex-1 rounded-lg border border-rose-400/30 bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void moderateReview(review.id, "hidden")
+                                  }
+                                  type="button"
+                                >
+                                  Hide Review
+                                </button>
+                              ) : (
+                                <button
+                                  className="flex-1 rounded-lg bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-3 py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void moderateReview(review.id, "active")
+                                  }
+                                  type="button"
+                                >
+                                  Restore Review
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
                   </div>
                 )}
               </section>

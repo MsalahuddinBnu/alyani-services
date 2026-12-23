@@ -60,8 +60,8 @@ let BookingsService = class BookingsService {
         const result = await this.database.query(`INSERT INTO public.bookings (
          customer_id, category_id, pricing_mode, status, pickup_location,
          address_text, description, offered_price_pkr, agreed_price_pkr,
-         city, target_provider_id, delivery_mode, broadcasted_at, booking_details,
-         photo_urls
+         city, target_provider_id, delivery_mode, broadcasted_at, expires_at,
+         booking_details, photo_urls
        )
        VALUES (
          $1::uuid, $2::int, $3::text, $4::text,
@@ -77,11 +77,12 @@ let BookingsService = class BookingsService {
          $7::text, $8::text, $9::numeric, NULL,
          $10::text, $11::uuid, $12::text,
          CASE WHEN $12::text = 'broadcast' THEN NOW() ELSE NULL END,
+         NOW() + INTERVAL '60 minutes',
          $13::jsonb, $14::text[]
        )
        RETURNING id, pricing_mode, status, offered_price_pkr,
                  agreed_price_pkr, city, delivery_mode, target_provider_id,
-                 booking_details, created_at, photo_urls`, [
+                 booking_details, created_at, expires_at, photo_urls`, [
             user.id,
             category.id,
             category.pricing_mode,
@@ -197,7 +198,7 @@ let BookingsService = class BookingsService {
             if (booking.customer_id !== user.id) {
                 throw new ForbiddenException('You cannot request a provider for another customer’s booking.');
             }
-            if (!['searching', 'bidding'].includes(booking.status) ||
+            if (!['searching', 'bidding', 'expired'].includes(booking.status) ||
                 booking.provider_id !== null) {
                 throw new ConflictException('This booking is no longer open.');
             }
@@ -261,10 +262,11 @@ let BookingsService = class BookingsService {
             if (booking.customer_id !== user.id) {
                 throw new ForbiddenException('You cannot broadcast another customer’s booking.');
             }
-            if (!['searching', 'bidding'].includes(booking.status) ||
+            if (!['searching', 'bidding', 'expired'].includes(booking.status) ||
                 booking.provider_id !== null) {
                 throw new ConflictException('This booking is no longer open.');
             }
+            const isRetry = booking.status === 'expired' || Boolean(booking.broadcasted_at);
             const metaResult = await client.query(`SELECT ST_Y(b.pickup_location::geometry) AS lat,
                 ST_X(b.pickup_location::geometry) AS lng,
                 sc.name_en AS category_name_en,
@@ -274,10 +276,20 @@ let BookingsService = class BookingsService {
          WHERE b.id = $1::uuid`, [booking.id]);
             const meta = metaResult.rows[0];
             await client.query(`UPDATE public.bookings
-         SET target_provider_id = NULL,
+         SET status = CASE
+               WHEN pricing_mode = 'bidding' THEN 'bidding'
+               ELSE 'searching'
+             END,
+             target_provider_id = NULL,
              delivery_mode = 'broadcast',
-             broadcasted_at = COALESCE(broadcasted_at, NOW())
+             broadcasted_at = NOW(),
+             expires_at = NOW() + INTERVAL '60 minutes'
          WHERE id = $1::uuid`, [booking.id]);
+            if (isRetry) {
+                await client.query(`DELETE FROM public.booking_provider_requests
+           WHERE booking_id = $1::uuid
+             AND status <> 'declined'`, [booking.id]);
+            }
             const eligibleProviders = await client.query(`SELECT DISTINCT pp.user_id
          FROM public.provider_profiles AS pp
          JOIN public.users AS u ON u.id = pp.user_id
@@ -322,6 +334,7 @@ let BookingsService = class BookingsService {
             const catEn = meta?.category_name_en ?? 'Service';
             const catUr = meta?.category_name_ur ?? 'سروس';
             let notifiedCount = 0;
+            const retrySuffix = isRetry ? `:${Date.now()}` : '';
             for (const providerRow of eligibleProviders.rows) {
                 const insertedReq = await client.query(`INSERT INTO public.booking_provider_requests (
              booking_id, provider_id, request_type, status
@@ -336,7 +349,7 @@ let BookingsService = class BookingsService {
                         title_ur: 'نئی سروس کی درخواست دستیاب ہے',
                         body_en: `${catEn} in ${areaCity} · PKR ${Number(booking.offered_price_pkr)}`,
                         body_ur: `${areaCity} میں ${catUr} · PKR ${Number(booking.offered_price_pkr)}`,
-                        event_key: `broadcast:${booking.id}:${providerRow.user_id}`,
+                        event_key: `broadcast:${booking.id}:${providerRow.user_id}${retrySuffix}`,
                         booking_id: booking.id,
                     });
                 }
@@ -365,7 +378,17 @@ let BookingsService = class BookingsService {
         if (!eligible.rows[0]) {
             throw new ForbiddenException('Provider must be online, verified, unlocked, and have a location or city.');
         }
-        const result = await this.database.query(`SELECT b.id, b.category_id, category.slug AS category_slug,
+        const result = await this.database.query(`WITH expired_cleanup AS (
+         UPDATE public.bookings
+         SET status = 'expired'
+         WHERE status IN ('searching', 'bidding')
+           AND provider_id IS NULL
+           AND COALESCE(
+             expires_at,
+             COALESCE(broadcasted_at, created_at) + INTERVAL '60 minutes'
+           ) <= NOW()
+       )
+       SELECT b.id, b.category_id, category.slug AS category_slug,
               category.name_en AS category_name, b.pricing_mode, b.status,
               b.city, b.delivery_mode,
               (b.target_provider_id = $1::uuid) AS is_direct_request,
@@ -390,10 +413,21 @@ let BookingsService = class BookingsService {
          ON category.id = b.category_id AND category.is_active = TRUE
        WHERE b.status IN ('searching', 'bidding')
          AND b.provider_id IS NULL
+         AND COALESCE(
+           b.expires_at,
+           COALESCE(b.broadcasted_at, b.created_at) + INTERVAL '60 minutes'
+         ) > NOW()
          AND pp.is_online = TRUE
          AND pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
+         AND NOT EXISTS (
+           SELECT 1
+           FROM public.booking_provider_requests AS r_closed
+           WHERE r_closed.booking_id = b.id
+             AND r_closed.provider_id = $1::uuid
+             AND r_closed.status IN ('declined', 'closed')
+         )
          AND (
            b.delivery_mode = 'broadcast'
            OR b.target_provider_id = $1::uuid
@@ -420,9 +454,10 @@ let BookingsService = class BookingsService {
              )
            )
          )
-       ORDER BY (b.target_provider_id = $1::uuid) DESC,
-                distance_km ASC NULLS LAST,
-                b.created_at DESC`, [user.id]);
+       ORDER BY COALESCE(b.broadcasted_at, b.created_at) DESC,
+                b.created_at DESC,
+                (b.target_provider_id = $1::uuid) DESC,
+                distance_km ASC NULLS LAST`, [user.id]);
         return result.rows.map((booking) => ({
             ...booking,
             address_text: this.maskAddressToAreaCity(booking.address_text),
@@ -437,7 +472,17 @@ let BookingsService = class BookingsService {
         if (user.role !== AuthRole.Customer && user.role !== AuthRole.Provider) {
             throw new ForbiddenException('Only customers and providers can view their bookings.');
         }
-        const result = await this.database.query(`SELECT b.id, b.customer_id, b.provider_id, b.target_provider_id,
+        const result = await this.database.query(`WITH expired_cleanup AS (
+         UPDATE public.bookings
+         SET status = 'expired'
+         WHERE status IN ('searching', 'bidding')
+           AND provider_id IS NULL
+           AND COALESCE(
+             expires_at,
+             COALESCE(broadcasted_at, created_at) + INTERVAL '60 minutes'
+           ) <= NOW()
+       )
+       SELECT b.id, b.customer_id, b.provider_id, b.target_provider_id,
               b.delivery_mode, b.city, b.booking_details,
               COALESCE(b.photo_urls, '{}'::text[]) AS photo_urls,
               b.category_id,
@@ -448,12 +493,20 @@ let BookingsService = class BookingsService {
               ST_X(profile.current_location::geometry) AS provider_lng,
               b.address_text, b.description, b.offered_price_pkr,
               b.agreed_price_pkr, b.quoted_price_pkr, b.work_notes,
-              b.quote_approved, b.created_at,
+              b.quote_approved, b.expires_at, b.created_at,
               customer.full_name AS customer_name,
               customer.phone AS customer_phone,
               provider.full_name AS provider_name,
               provider.phone AS provider_phone,
-              profile.is_verified AS provider_is_verified
+              profile.is_verified AS provider_is_verified,
+              profile.average_rating AS provider_average_rating,
+              profile.total_reviews AS provider_total_reviews,
+              rev.id AS review_id,
+              rev.rating AS review_rating,
+              rev.review_text AS review_text,
+              rev.moderation_status AS review_moderation_status,
+              rev.created_at AS review_created_at,
+              rev.updated_at AS review_updated_at
        FROM public.bookings AS b
        JOIN public.service_categories AS category
          ON category.id = b.category_id
@@ -461,6 +514,8 @@ let BookingsService = class BookingsService {
        LEFT JOIN public.users AS provider ON provider.id = b.provider_id
        LEFT JOIN public.provider_profiles AS profile
          ON profile.user_id = b.provider_id
+       LEFT JOIN public.provider_reviews AS rev
+         ON rev.booking_id = b.id AND rev.deleted_at IS NULL
        WHERE b.customer_id = $1::uuid OR b.provider_id = $1::uuid
        ORDER BY b.created_at DESC
        LIMIT 50`, [user.id]);
@@ -474,6 +529,11 @@ let BookingsService = class BookingsService {
                 booking.status !== 'searching' ||
                 booking.provider_id !== null) {
                 throw new ConflictException('This fixed-visit booking is no longer open.');
+            }
+            if (booking.expires_at &&
+                new Date(booking.expires_at).getTime() <= Date.now()) {
+                await client.query(`UPDATE public.bookings SET status = 'expired' WHERE id = $1::uuid`, [booking.id]);
+                throw new ConflictException('This booking request expired after 60 minutes.');
             }
             if (booking.target_provider_id &&
                 booking.target_provider_id !== user.id &&
@@ -617,6 +677,11 @@ let BookingsService = class BookingsService {
             if (booking.pricing_mode !== 'bidding' || booking.status !== 'bidding') {
                 throw new ConflictException('This bidding booking is no longer open.');
             }
+            if (booking.expires_at &&
+                new Date(booking.expires_at).getTime() <= Date.now()) {
+                await client.query(`UPDATE public.bookings SET status = 'expired' WHERE id = $1::uuid`, [booking.id]);
+                throw new ConflictException('This booking request expired after 60 minutes.');
+            }
             await this.assertProviderEligible(client, user.id, booking.category_id, booking.id);
             const result = await client.query(`INSERT INTO public.booking_bids (
            booking_id, provider_id, offered_price_pkr, eta_minutes, note
@@ -657,6 +722,11 @@ let BookingsService = class BookingsService {
             }
             if (booking.pricing_mode !== 'bidding' || booking.status !== 'bidding') {
                 throw new ConflictException('This bidding booking is no longer open.');
+            }
+            if (booking.expires_at &&
+                new Date(booking.expires_at).getTime() <= Date.now()) {
+                await client.query(`UPDATE public.bookings SET status = 'expired' WHERE id = $1::uuid`, [booking.id]);
+                throw new ConflictException('This booking request expired after 60 minutes.');
             }
             const bidResult = await client.query(`SELECT id, provider_id, offered_price_pkr
          FROM public.booking_bids
@@ -750,6 +820,13 @@ let BookingsService = class BookingsService {
            WHERE user_id = $1::uuid`, [completedBooking.provider_id]);
             }
             if (nextStatus === AllowedBookingStatus.Cancelled &&
+                ['searching', 'bidding', 'expired'].includes(booking.status)) {
+                await client.query(`UPDATE public.booking_provider_requests
+           SET status = 'closed',
+               responded_at = NOW()
+           WHERE booking_id = $1::uuid AND status = 'pending'`, [booking.id]);
+            }
+            if (nextStatus === AllowedBookingStatus.Cancelled &&
                 user.role === AuthRole.Provider &&
                 ['accepted', 'arrived', 'in_progress'].includes(booking.status)) {
                 await client.query(`INSERT INTO public.kyc_and_disputes (
@@ -788,9 +865,35 @@ let BookingsService = class BookingsService {
             return updatedBooking;
         });
     }
+    async declineJob(user, bookingId) {
+        this.assertRole(user, AuthRole.Provider);
+        return this.database.transaction(async (client) => {
+            const booking = await this.getBookingForUpdate(client, bookingId);
+            if (booking.provider_id !== null ||
+                !['searching', 'bidding', 'expired'].includes(booking.status)) {
+                throw new ConflictException('This job is no longer open to decline.');
+            }
+            await client.query(`INSERT INTO public.booking_provider_requests (
+           booking_id, provider_id, request_type, status, responded_at
+         )
+         VALUES ($1::uuid, $2::uuid, COALESCE($3::text, 'broadcast'), 'declined', NOW())
+         ON CONFLICT (booking_id, provider_id) DO UPDATE
+           SET status = 'declined',
+               responded_at = NOW()`, [booking.id, user.id, booking.delivery_mode ?? 'broadcast']);
+            return {
+                booking_id: booking.id,
+                status: 'declined',
+            };
+        });
+    }
     async getBookingForUpdate(client, bookingId) {
         const result = await client.query(`SELECT id, customer_id, provider_id, target_provider_id, delivery_mode,
-              broadcasted_at, city, address_text, category_id, pricing_mode,
+              broadcasted_at,
+              COALESCE(
+                expires_at,
+                COALESCE(broadcasted_at, created_at) + INTERVAL '60 minutes'
+              ) AS expires_at,
+              city, address_text, category_id, pricing_mode,
               offered_price_pkr,
               status, agreed_price_pkr, quoted_price_pkr, quote_approved
        FROM public.bookings
@@ -866,7 +969,34 @@ let BookingsService = class BookingsService {
     }
     toMobileBooking(booking, role) {
         const isUnacceptedProviderView = role === AuthRole.Provider &&
-            ['searching', 'bidding'].includes(booking.status);
+            ['searching', 'bidding', 'expired'].includes(booking.status);
+        const providerTotalReviews = Number(booking.provider_total_reviews ?? 0);
+        const providerAverageRating = providerTotalReviews > 0
+            ? Number(booking.provider_average_rating ?? 0)
+            : 0;
+        const hasReview = Boolean(booking.review_id);
+        const reviewVisibleToProvider = hasReview && booking.review_moderation_status !== 'hidden';
+        const myReview = role === AuthRole.Customer && hasReview
+            ? {
+                id: booking.review_id,
+                booking_id: booking.id,
+                rating: Number(booking.review_rating ?? 0),
+                review_text: booking.review_text ?? null,
+                moderation_status: booking.review_moderation_status ?? 'active',
+                created_at: booking.review_created_at ?? null,
+                updated_at: booking.review_updated_at ?? null,
+            }
+            : role === AuthRole.Provider && reviewVisibleToProvider
+                ? {
+                    id: booking.review_id,
+                    booking_id: booking.id,
+                    rating: Number(booking.review_rating ?? 0),
+                    review_text: booking.review_text ?? null,
+                    moderation_status: booking.review_moderation_status ?? 'active',
+                    created_at: booking.review_created_at ?? null,
+                    updated_at: booking.review_updated_at ?? null,
+                }
+                : null;
         return {
             ...booking,
             customer_phone: isUnacceptedProviderView ? '' : booking.customer_phone,
@@ -877,6 +1007,9 @@ let BookingsService = class BookingsService {
             pickup_lng: isUnacceptedProviderView ? null : booking.pickup_lng,
             offered_price_pkr: Number(booking.offered_price_pkr),
             photo_urls: Array.isArray(booking.photo_urls) ? booking.photo_urls : [],
+            provider_average_rating: providerAverageRating,
+            provider_total_reviews: providerTotalReviews,
+            my_review: myReview,
             agreed_price_pkr: booking.agreed_price_pkr === null
                 ? null
                 : Number(booking.agreed_price_pkr),

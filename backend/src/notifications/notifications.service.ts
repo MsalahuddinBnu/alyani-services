@@ -129,12 +129,27 @@ export class NotificationsService {
   }
 
   async getForUser(userId: string): Promise<UserNotification[]> {
+    // Enforce dual retention policy:
+    // - Unseen notifications expire after 24 hours from created_at
+    // - Seen notifications expire 30 minutes after read_at
     const result = await this.database.query<NotificationRow>(
-      `SELECT id, user_id, title_en, title_ur, body_en, body_ur,
+      `WITH expired_cleanup AS (
+         DELETE FROM public.notifications
+         WHERE user_id = $1::uuid
+           AND (
+             (read_at IS NULL AND is_read = FALSE AND created_at <= NOW() - INTERVAL '24 hours')
+             OR (read_at IS NOT NULL AND read_at <= NOW() - INTERVAL '30 minutes')
+           )
+       )
+       SELECT id, user_id, title_en, title_ur, body_en, body_ur,
               type, title, body, event_key, booking_id, message_id,
               read_at, is_read, created_at
        FROM public.notifications
        WHERE user_id = $1::uuid
+         AND (
+           (read_at IS NULL AND is_read = FALSE AND created_at > NOW() - INTERVAL '24 hours')
+           OR (read_at IS NOT NULL AND read_at > NOW() - INTERVAL '30 minutes')
+         )
        ORDER BY created_at DESC, id DESC
        LIMIT 100`,
       [userId],
@@ -144,14 +159,48 @@ export class NotificationsService {
 
   async getUnreadCount(userId: string): Promise<{ unread_count: number }> {
     const result = await this.database.query<UnreadCountRow>(
-      `SELECT COUNT(*)::int AS unread_count
+      `WITH expired_cleanup AS (
+         DELETE FROM public.notifications
+         WHERE user_id = $1::uuid
+           AND (
+             (read_at IS NULL AND is_read = FALSE AND created_at <= NOW() - INTERVAL '24 hours')
+             OR (read_at IS NOT NULL AND read_at <= NOW() - INTERVAL '30 minutes')
+           )
+       )
+       SELECT COUNT(*)::int AS unread_count
        FROM public.notifications
-      WHERE user_id = $1::uuid
-        AND is_read = FALSE
-        AND read_at IS NULL`,
+       WHERE user_id = $1::uuid
+         AND is_read = FALSE
+         AND read_at IS NULL
+         AND created_at > NOW() - INTERVAL '24 hours'`,
       [userId],
     );
     return { unread_count: result.rows[0]?.unread_count ?? 0 };
+  }
+
+  async deleteOne(
+    userId: string,
+    notificationId: string,
+  ): Promise<{ deleted: true; id: string }> {
+    const result = await this.database.query<{ id: string }>(
+      `DELETE FROM public.notifications
+       WHERE id = $1::uuid AND user_id = $2::uuid
+       RETURNING id`,
+      [notificationId, userId],
+    );
+    if (!result.rows[0]) {
+      throw new NotFoundException('Notification was not found for this user.');
+    }
+    return { deleted: true, id: notificationId };
+  }
+
+  async deleteAll(userId: string): Promise<{ deleted: number }> {
+    const result = await this.database.query(
+      `DELETE FROM public.notifications
+       WHERE user_id = $1::uuid`,
+      [userId],
+    );
+    return { deleted: result.rowCount ?? 0 };
   }
 
   async markRead(
@@ -290,7 +339,8 @@ export class NotificationsService {
             FROM public.notifications
             WHERE user_id = $1::uuid
               AND is_read = FALSE
-              AND read_at IS NULL) AS unread_notifications,
+              AND read_at IS NULL
+              AND created_at > NOW() - INTERVAL '24 hours') AS unread_notifications,
            (SELECT COUNT(*)::int
             FROM public.messages AS message
             JOIN public.bookings AS booking

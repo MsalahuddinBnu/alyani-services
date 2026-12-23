@@ -1,9 +1,12 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AuthRole } from '../auth/auth.types.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
 import { BookingsService } from './bookings.service.js';
+import { CreateBookingDto } from './dto/create-booking.dto.js';
 
 describe('BookingsService acceptance commission', () => {
   const provider = { id: 'provider-id', phone: null, role: AuthRole.Provider };
@@ -639,10 +642,6 @@ describe('BookingsService acceptance commission', () => {
   });
 
   it('returns job photo_urls on findAvailable and validates up to 3 JPEG photos in CreateBookingDto', async () => {
-    const { plainToInstance } = await import('class-transformer');
-    const { validate } = await import('class-validator');
-    const { CreateBookingDto } = await import('./dto/create-booking.dto.js');
-
     const jpegDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
     const validDto = plainToInstance(CreateBookingDto, {
       category_id: 1,
@@ -705,5 +704,108 @@ describe('BookingsService acceptance commission', () => {
 
     const jobs = await service.findAvailable(provider);
     expect(jobs[0]?.photo_urls).toEqual([jpegDataUrl]);
+  });
+
+  it('enforces 60-minute job expiry, supports retry broadcast, and lets providers decline jobs', async () => {
+    const expiredOpenBooking = {
+      id: 'booking-expired-1',
+      customer_id: 'customer-id',
+      provider_id: null,
+      target_provider_id: null,
+      delivery_mode: 'broadcast',
+      broadcasted_at: new Date(Date.now() - 65 * 60 * 1000),
+      expires_at: new Date(Date.now() - 5 * 60 * 1000),
+      category_id: 1,
+      pricing_mode: 'fixed_visit',
+      status: 'searching',
+      offered_price_pkr: '500.00',
+      agreed_price_pkr: null,
+      quoted_price_pkr: null,
+      quote_approved: false,
+    };
+
+    const expiredAcceptClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [expiredOpenBooking] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const bookingsService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(expiredAcceptClient as never),
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      } as never as DatabaseService,
+      { notifyUser: vi.fn().mockResolvedValue(undefined) } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+
+    await expect(
+      bookingsService.acceptFixedVisit(provider, expiredOpenBooking.id),
+    ).rejects.toThrow(ConflictException);
+
+    // Retry Broadcast reactivates an expired unclaimed booking for another 60 minutes
+    const retryClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ ...expiredOpenBooking, status: 'expired' }],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              lat: null,
+              lng: null,
+              category_name_en: 'Electrician',
+              category_name_ur: 'الیکٹریشن',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ user_id: provider.id }] })
+        .mockResolvedValueOnce({ rows: [{ provider_id: provider.id }] }),
+    };
+    const retryService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(retryClient as never),
+      } as never as DatabaseService,
+      { notifyUser: vi.fn().mockResolvedValue(undefined) } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+    const retryResult = await retryService.broadcastBooking(
+      { id: 'customer-id', phone: null, role: AuthRole.Customer },
+      expiredOpenBooking.id,
+    );
+    expect(retryResult).toEqual({
+      booking_id: expiredOpenBooking.id,
+      delivery_mode: 'broadcast',
+      notified_count: 1,
+    });
+
+    // Decline removes the job from this provider's feed
+    const declineClient = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ ...expiredOpenBooking, expires_at: new Date(Date.now() + 30 * 60 * 1000) }],
+        })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    const declineService = new BookingsService(
+      {
+        transaction: (work: (c: never) => Promise<unknown>) =>
+          work(declineClient as never),
+      } as never as DatabaseService,
+      { notifyUser: vi.fn() } as never as NotificationsService,
+      { recordAcceptedBooking: vi.fn() } as never as WalletService,
+    );
+    await expect(
+      declineService.declineJob(provider, expiredOpenBooking.id),
+    ).resolves.toEqual({ booking_id: expiredOpenBooking.id, status: 'declined' });
   });
 });

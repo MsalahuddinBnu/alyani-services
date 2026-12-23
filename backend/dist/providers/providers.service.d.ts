@@ -42,6 +42,9 @@ export declare class ProvidersService {
         is_online: boolean;
         city: string | null;
         rating_avg: number;
+        average_rating: number;
+        total_reviews: number;
+        rating_distribution: import("../reviews/rating-recalculator.js").RatingDistribution;
         total_jobs: number;
         completed_jobs_count: number;
         portfolio_photo_urls: string[];

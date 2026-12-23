@@ -4,6 +4,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { CategoryIconBadge, NavIcon } from "@/components/CategoryIcons";
 import { CityPickerTrigger } from "@/components/CityPickerModal";
+import {
+  CustomerBookingReviewCard,
+  KycCelebrationModal,
+  ProviderRatingSummaryPill,
+  ProviderReviewsAnalyticsCard,
+  StarBreakdownChart,
+  type BookingReviewRecord,
+  type ProviderReviewsSummary,
+  type RatingDistribution,
+} from "@/components/RatingWidgets";
 import { getCategoryFormKind } from "@/lib/pakistan-cities";
 import { MAX_PHOTO_COUNT, resizePhotos } from "@/lib/photo-upload";
 
@@ -79,6 +89,10 @@ type Booking = {
   work_notes: string | null;
   quote_approved: boolean;
   photo_urls?: string[];
+  expires_at?: string | null;
+  provider_average_rating?: number;
+  provider_total_reviews?: number;
+  my_review?: BookingReviewRecord | null;
   created_at: string;
   customer_name: string;
   customer_phone: string | null;
@@ -105,6 +119,7 @@ type AvailableJob = {
   lng: number | null;
   distance_km: number | null;
   photo_urls?: string[];
+  created_at?: string;
 };
 
 type BookingBid = {
@@ -192,6 +207,9 @@ type NearbyProvider = {
   is_online: boolean;
   city: string | null;
   rating_avg: number;
+  average_rating?: number;
+  total_reviews?: number;
+  rating_distribution?: RatingDistribution;
   total_jobs: number;
   completed_jobs_count: number;
   portfolio_photo_urls?: string[];
@@ -563,11 +581,13 @@ async function syncPushSubscription(token: string, publicKey: string) {
 
 function MobileNotificationCenter({
   language,
+  onKycApproved,
   onOpenNotification,
   token,
   text,
 }: {
   language: Language;
+  onKycApproved?: () => void;
   onOpenNotification: (notification: AppNotification) => Promise<void>;
   token: string;
   text: Record<string, string>;
@@ -586,6 +606,7 @@ function MobileNotificationCenter({
     return window.localStorage.getItem(SOUND_MUTE_KEY) === "true";
   });
   const [error, setError] = useState("");
+  const drawerContainerRef = useRef<HTMLDivElement | null>(null);
   const seenIds = useRef(new Set<string>());
   const hasLoaded = useRef(false);
   const processedClickId = useRef<string | null>(null);
@@ -751,6 +772,10 @@ function MobileNotificationCenter({
 
         if (fresh.length > 0) {
           setBanner(fresh[0] ?? null);
+          if (!muted) playNotificationChime();
+          if (fresh.some((item) => item.type === "KYC_APPROVED")) {
+            onKycApproved?.();
+          }
           if (
             "Notification" in window &&
             window.Notification.permission === "granted" &&
@@ -881,16 +906,82 @@ function MobileNotificationCenter({
     applyUnreadCounts,
     language,
     muted,
+    onKycApproved,
     openNotification,
     text.notificationError,
     token,
   ]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        drawerContainerRef.current &&
+        !drawerContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!banner) return;
     const autoDismiss = window.setTimeout(() => setBanner(null), 6500);
     return () => window.clearTimeout(autoDismiss);
   }, [banner]);
+
+  async function deleteNotification(notificationId: string) {
+    try {
+      await apiRequest(`/notifications/${notificationId}`, token, {
+        method: "DELETE",
+      });
+      setNotifications((current) =>
+        current.filter((item) => item.id !== notificationId),
+      );
+      setBanner((current) =>
+        current?.id === notificationId ? null : current,
+      );
+      const [notificationCount, chatCount] = await Promise.all([
+        apiRequest<{ unread_count: number }>("/notifications/unread-count", token),
+        apiRequest<{ unread_count: number }>("/chat/unread-count", token),
+      ]);
+      applyUnreadCounts(notificationCount.unread_count, chatCount.unread_count);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : text.notificationError,
+      );
+    }
+  }
+
+  async function clearAllNotifications() {
+    try {
+      await apiRequest("/notifications", token, { method: "DELETE" });
+      setNotifications([]);
+      setBanner(null);
+      const chatCount = await apiRequest<{ unread_count: number }>(
+        "/chat/unread-count",
+        token,
+      );
+      applyUnreadCounts(0, chatCount.unread_count);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : text.notificationError,
+      );
+    }
+  }
 
   function toggleMute() {
     setMuted((current) => {
@@ -902,13 +993,9 @@ function MobileNotificationCenter({
     });
   }
 
-  const unreadNotifications = notifications.filter(
-    (notification) => !notification.is_read,
-  );
-
   return (
     <>
-      <div className="relative">
+      <div className="relative" ref={drawerContainerRef}>
         <button
           aria-expanded={isOpen}
           aria-label={`${text.notifications}: ${unreadCount}`}
@@ -940,15 +1027,26 @@ function MobileNotificationCenter({
         </button>
         {isOpen && (
           <section className="absolute right-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-[#080C21] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
               <h2 className="text-sm font-semibold">{text.notifications}</h2>
-              <button
-                className="rounded-lg border border-white/10 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-[#818CF8]/40 hover:text-[#818CF8]"
-                onClick={toggleMute}
-                type="button"
-              >
-                {muted ? "Sound Off" : "Sound On"}
-              </button>
+              <div className="flex items-center gap-1.5">
+                {notifications.length > 0 && (
+                  <button
+                    className="rounded-lg border border-rose-400/25 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/15"
+                    onClick={() => void clearAllNotifications()}
+                    type="button"
+                  >
+                    Clear All
+                  </button>
+                )}
+                <button
+                  className="rounded-lg border border-white/10 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-[#818CF8]/40 hover:text-[#818CF8]"
+                  onClick={toggleMute}
+                  type="button"
+                >
+                  {muted ? "Sound Off" : "Sound On"}
+                </button>
+              </div>
             </div>
             {error && (
               <p className="px-4 py-3 text-xs text-rose-200" role="alert">
@@ -969,55 +1067,75 @@ function MobileNotificationCenter({
               <p className="px-4 py-5 text-sm text-slate-400" role="status">
                 {text.loadingNotifications}
               </p>
-            ) : unreadNotifications.length === 0 ? (
+            ) : notifications.length === 0 ? (
               <p className="px-4 py-5 text-sm text-slate-400">
                 {text.noNotifications}
               </p>
             ) : (
               <ul className="max-h-80 divide-y divide-white/[0.07] overflow-y-auto">
-                {unreadNotifications.map((notification) => (
-                  <li className="px-4 py-3" key={notification.id}>
-                    <button
-                      className="flex w-full items-start gap-3 text-left"
-                      onClick={() => void openNotification(notification)}
-                      type="button"
-                    >
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#6366F1]/10 text-sm font-bold text-[#818CF8]">
-                        {notificationIcon(notification.type)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold">
-                          {language === "ur"
-                            ? notification.title_ur
-                            : notification.title_en}
-                        </p>
-                        <p className="mt-1 text-xs leading-5 text-slate-400">
-                          {language === "ur"
-                            ? notification.body_ur
-                            : notification.body_en}
-                        </p>
-                        <span className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                          <span>
-                            {new Date(notification.created_at).toLocaleString(
-                              language === "ur" ? "ur-PK" : "en-PK",
-                              { dateStyle: "short", timeStyle: "short" },
+                {notifications.map((notification) => (
+                  <li
+                    className={`px-4 py-3 ${
+                      notification.is_read ? "opacity-65" : "bg-[#4F46E5]/[0.05]"
+                    }`}
+                    key={notification.id}
+                  >
+                    <div className="flex items-start gap-2">
+                      <button
+                        className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                        onClick={() => void openNotification(notification)}
+                        type="button"
+                      >
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#6366F1]/10 text-sm font-bold text-[#818CF8]">
+                          {notificationIcon(notification.type)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-white">
+                            {language === "ur"
+                              ? notification.title_ur
+                              : notification.title_en}
+                          </p>
+                          <p className="mt-1 text-xs leading-5 text-slate-400">
+                            {language === "ur"
+                              ? notification.body_ur
+                              : notification.body_en}
+                          </p>
+                          <span className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                            <span>
+                              {new Date(notification.created_at).toLocaleString(
+                                language === "ur" ? "ur-PK" : "en-PK",
+                                { dateStyle: "short", timeStyle: "short" },
+                              )}
+                              {notification.is_read ? " · Seen (auto-clears 30m)" : ""}
+                            </span>
+                            {notification.booking_id && (
+                              <span className="truncate">
+                                {notification.type === "NEW_MESSAGE"
+                                  ? "Chat"
+                                  : "Booking"}{" "}
+                                · {notification.booking_id.slice(0, 8)}
+                              </span>
                             )}
                           </span>
-                          {notification.booking_id && (
-                            <span className="truncate">
-                              {notification.type === "NEW_MESSAGE"
-                                ? "Chat"
-                                : "Booking"}{" "}
-                              · {notification.booking_id.slice(0, 8)}
-                            </span>
-                          )}
                         </span>
-                      </span>
-                    </button>
+                      </button>
+                      <button
+                        aria-label="Delete notification"
+                        className="shrink-0 rounded-lg p-1.5 text-xs text-slate-400 hover:bg-rose-500/15 hover:text-rose-200"
+                        onClick={() => void deleteNotification(notification.id)}
+                        title="Delete notification"
+                        type="button"
+                      >
+                        🗑
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
+            <p className="border-t border-white/[0.06] bg-[#060918]/70 px-4 py-2 text-[10px] text-slate-500">
+              Unseen alerts clear after 24h · Seen alerts clear 30m after reading
+            </p>
           </section>
         )}
       </div>
@@ -1147,6 +1265,11 @@ export default function Home() {
   const [preferredTime, setPreferredTime] = useState("");
   const [categoryProviders, setCategoryProviders] = useState<NearbyProvider[]>([]);
   const [loadingProviders, setLoadingProviders] = useState(false);
+  const [expandedProviderReviews, setExpandedProviderReviews] = useState<
+    Record<string, ProviderReviewsSummary | "loading" | undefined>
+  >({});
+  const [kycCelebrationOpen, setKycCelebrationOpen] = useState(false);
+  const previousProviderVerifiedRef = useRef<boolean | null>(null);
 
   const [quotePrice, setQuotePrice] = useState("");
   const [quoteNotes, setQuoteNotes] = useState("");
@@ -1498,6 +1621,7 @@ export default function Home() {
           setWallet(walletResult);
           setKycStatus(kycResult);
           setProviderStatus(statusResult);
+          previousProviderVerifiedRef.current = statusResult.is_verified;
           setSelectedCategoryIds(statusResult.category_ids);
           if (statusResult.city) {
             setFallbackCity(statusResult.city);
@@ -1559,6 +1683,22 @@ export default function Home() {
           if (cancelled) return;
           setWallet(nextWallet);
           setProviderStatus(nextStatus);
+          if (
+            previousProviderVerifiedRef.current === false &&
+            nextStatus.is_verified &&
+            typeof window !== "undefined" &&
+            window.localStorage.getItem(`alyani_kyc_celebrated:${user.id}`) !== "1"
+          ) {
+            window.localStorage.setItem(`alyani_kyc_celebrated:${user.id}`, "1");
+            setKycCelebrationOpen(true);
+            playNotificationChime();
+            void apiRequest<KycStatus>("/kyc/status", token)
+              .then((res) => {
+                if (!cancelled) setKycStatus(res);
+              })
+              .catch(() => undefined);
+          }
+          previousProviderVerifiedRef.current = nextStatus.is_verified;
           if (nextStatus.is_online) {
             const nextJobs = await apiRequest<AvailableJob[]>(
               "/bookings/available",
@@ -2597,6 +2737,179 @@ export default function Home() {
     }
   }
 
+  const triggerKycCelebration = useCallback(() => {
+    if (!user || user.role !== "provider" || typeof window === "undefined") {
+      return;
+    }
+    const celebratedKey = `alyani_kyc_celebrated:${user.id}`;
+    if (window.localStorage.getItem(celebratedKey) === "1") return;
+    window.localStorage.setItem(celebratedKey, "1");
+    setKycCelebrationOpen(true);
+    playNotificationChime();
+    if (token) {
+      void apiRequest<KycStatus>("/kyc/status", token)
+        .then((res) => setKycStatus(res))
+        .catch(() => undefined);
+      void apiRequest<ProviderStatus>("/providers/me", token)
+        .then((res) => setProviderStatus(res))
+        .catch(() => undefined);
+    }
+  }, [token, user]);
+
+  const loadProviderReviewsSummary = useCallback(
+    async (sort: "recent" | "highest" | "lowest", page: number) => {
+      if (!token) {
+        throw new Error("Sign in to view reviews.");
+      }
+      return apiRequest<ProviderReviewsSummary>(
+        `/provider/reviews/summary?sort=${sort}&page=${page}&limit=5`,
+        token,
+      );
+    },
+    [token],
+  );
+
+  const reportReview = useCallback(
+    async (reviewId: string, reason?: string) => {
+      if (!token) return;
+      await apiRequest(`/reviews/${reviewId}/report`, token, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      setNotice("Review flagged for admin moderation.");
+    },
+    [token],
+  );
+
+  async function togglePublicProviderReviews(providerId: string) {
+    if (expandedProviderReviews[providerId]) {
+      setExpandedProviderReviews((current) => {
+        const next = { ...current };
+        delete next[providerId];
+        return next;
+      });
+      return;
+    }
+    setExpandedProviderReviews((current) => ({
+      ...current,
+      [providerId]: "loading",
+    }));
+    try {
+      const summary = await apiRequest<ProviderReviewsSummary>(
+        `/providers/${providerId}/reviews?sort=recent&page=1&limit=5`,
+      );
+      setExpandedProviderReviews((current) => ({
+        ...current,
+        [providerId]: summary,
+      }));
+    } catch (requestError) {
+      setExpandedProviderReviews((current) => {
+        const next = { ...current };
+        delete next[providerId];
+        return next;
+      });
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not load provider reviews.",
+      );
+    }
+  }
+
+  async function submitCustomerReview(payload: {
+    booking_id: string;
+    rating: number;
+    review_text?: string;
+  }) {
+    if (!token) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest("/reviews", token, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setNotice("Thank you! Your verified review has been saved.");
+      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not submit review.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateCustomerReview(
+    reviewId: string,
+    payload: { rating?: number; review_text?: string },
+  ) {
+    if (!token) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/reviews/${reviewId}`, token, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setNotice("Your verified review was updated.");
+      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not update review.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCustomerReview(reviewId: string) {
+    if (!token) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/reviews/${reviewId}`, token, {
+        method: "DELETE",
+      });
+      setNotice("Your review was deleted.");
+      setBookings(await apiRequest<Booking[]>("/bookings/mine", token));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not delete review.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function declineAvailableJob(jobId: string) {
+    if (!token) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/bookings/${jobId}/decline`, token, {
+        method: "POST",
+      });
+      setAvailableJobs((current) => current.filter((job) => job.id !== jobId));
+      if (chatJobId === jobId) setChatJobId(null);
+      setNotice("Job removed from your incoming requests.");
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not decline job.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function sendPendingJobMessage(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!token || !chatJobId || !chatJobDraft.trim()) return;
@@ -3239,6 +3552,7 @@ export default function Home() {
             )}
             <MobileNotificationCenter
               language={language}
+              onKycApproved={triggerKycCelebration}
               onOpenNotification={openNotificationDestination}
               text={t}
               token={token}
@@ -3348,61 +3662,55 @@ export default function Home() {
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                {homeCategories.map((category) => {
+                {homeCategories.map((category, index) => {
                   const isSelected = selectedCategoryId === String(category.id);
-                  const cardButton = (
-                    <button
-                      className={`group flex h-full min-h-[146px] w-full flex-col items-center justify-between rounded-[calc(1rem-1px)] p-2.5 text-center transition disabled:cursor-not-allowed disabled:opacity-45 sm:p-3 ${
-                        isSelected
-                          ? "bg-gradient-to-b from-[#141D42] to-[#080C21]"
-                          : "border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] shadow-md shadow-black/25 hover:border-[#818CF8]/45 hover:from-[#17214B] hover:to-[#0E142F]"
-                      }`}
-                      disabled={!category.is_active}
-                      onClick={() => {
-                        setSelectedCategoryId(String(category.id));
-                        setOfferedPrice(
-                          category.pricing_mode === "bidding" ? "" : "500",
-                        );
-                        navigate("new");
-                      }}
-                      type="button"
-                    >
-                      <CategoryIconBadge slug={category.slug} />
-                      <span className="mt-2 line-clamp-2 w-full text-[11px] font-bold leading-snug text-slate-100 sm:text-xs">
-                        {categoryName(category, language)}
-                      </span>
-                      <div className="mt-2 flex w-full flex-col items-center gap-1">
-                        <span className="text-[10px] font-bold text-[#818CF8]">
-                          {!category.is_active
-                            ? "Soon"
-                            : category.pricing_mode === "fixed_visit"
-                              ? `${formatPkr(category.base_visit_fee_pkr)}`
-                              : language === "ur"
-                                ? "بولی"
-                                : "Bidding"}
-                        </span>
-                        {category.is_active && (
-                          <span className="max-w-full truncate rounded-full border border-white/10 bg-[#060918]/80 px-2 py-0.5 text-[9px] font-medium text-slate-300">
-                            {nearbyCounts[category.id] ?? 0} nearby
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-
-                  if (isSelected) {
-                    return (
-                      <div
-                        className="alyani-shimmer-card h-full rounded-2xl shadow-lg shadow-[#6366F1]/10"
-                        key={category.id}
-                      >
-                        {cardButton}
-                      </div>
-                    );
-                  }
                   return (
-                    <div className="h-full" key={category.id}>
-                      {cardButton}
+                    <div
+                      className={`h-full rounded-2xl ${
+                        isSelected
+                          ? "gemini-spark-card gemini-spark-card--selected shadow-lg shadow-[#6366F1]/20"
+                          : "gemini-spark-card shadow-md shadow-black/30"
+                      }`}
+                      key={category.id}
+                      style={{ animationDelay: `${(index % 6) * -0.85}s` }}
+                    >
+                      <button
+                        className={`group flex h-full min-h-[146px] w-full flex-col items-center justify-between rounded-[calc(1rem-1.5px)] p-2.5 text-center transition disabled:cursor-not-allowed disabled:opacity-45 sm:p-3 ${
+                          isSelected
+                            ? "bg-gradient-to-b from-[#141D42] to-[#080C21]"
+                            : "bg-gradient-to-b from-[#0E142F] to-[#080C21] hover:from-[#17214B] hover:to-[#0E142F]"
+                        }`}
+                        disabled={!category.is_active}
+                        onClick={() => {
+                          setSelectedCategoryId(String(category.id));
+                          setOfferedPrice(
+                            category.pricing_mode === "bidding" ? "" : "500",
+                          );
+                          navigate("new");
+                        }}
+                        type="button"
+                      >
+                        <CategoryIconBadge slug={category.slug} />
+                        <span className="mt-2 line-clamp-2 w-full text-[11px] font-bold leading-snug text-slate-100 sm:text-xs">
+                          {categoryName(category, language)}
+                        </span>
+                        <div className="mt-2 flex w-full flex-col items-center gap-1">
+                          <span className="text-[10px] font-bold text-[#818CF8]">
+                            {!category.is_active
+                              ? "Soon"
+                              : category.pricing_mode === "fixed_visit"
+                                ? `${formatPkr(category.base_visit_fee_pkr)}`
+                                : language === "ur"
+                                  ? "بولی"
+                                  : "Bidding"}
+                          </span>
+                          {category.is_active && (
+                            <span className="max-w-full truncate rounded-full border border-white/10 bg-[#060918]/80 px-2 py-0.5 text-[9px] font-medium text-slate-300">
+                              {nearbyCounts[category.id] ?? 0} nearby
+                            </span>
+                          )}
+                        </div>
+                      </button>
                     </div>
                   );
                 })}
@@ -3826,59 +4134,115 @@ export default function Home() {
                 </div>
               ) : (
                 <div className="mt-4 space-y-3">
-                  {categoryProviders.map((provider) => (
-                    <article
-                      className="rounded-2xl border border-white/10 bg-[#080C21] p-4 shadow-md shadow-black/25"
-                      key={provider.user_id}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="font-bold text-white">
-                              {provider.full_name}
-                            </h3>
-                            {provider.is_verified && (
-                              <span className="rounded-full border border-[#6366F1]/30 bg-[#6366F1]/10 px-2 py-0.5 text-[10px] font-bold text-[#818CF8]">
-                                CNIC Verified
+                  {categoryProviders.map((provider) => {
+                    const totalReviews = Number(provider.total_reviews ?? 0);
+                    const avgRating = Number(
+                      provider.average_rating ?? provider.rating_avg ?? 0,
+                    );
+                    const reviewDrawer = expandedProviderReviews[provider.user_id];
+                    return (
+                      <article
+                        className="rounded-2xl border border-white/10 bg-[#080C21] p-4 shadow-md shadow-black/25"
+                        key={provider.user_id}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-bold text-white">
+                                {provider.full_name}
+                              </h3>
+                              {provider.is_verified && (
+                                <span className="rounded-full border border-[#6366F1]/30 bg-[#6366F1]/10 px-2 py-0.5 text-[10px] font-bold text-[#818CF8]">
+                                  CNIC Verified
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-2">
+                              <ProviderRatingSummaryPill
+                                averageRating={avgRating}
+                                totalReviews={totalReviews}
+                              />
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                              <span>
+                                {provider.completed_jobs_count} completed jobs
                               </span>
+                              <span className="text-[#818CF8]">
+                                {provider.distance_km !== null
+                                  ? `${provider.distance_km.toFixed(1)} km away`
+                                  : provider.city || fallbackCity}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                              provider.is_online
+                                ? "bg-[#6366F1]/15 text-[#818CF8]"
+                                : "bg-white/10 text-slate-400"
+                            }`}
+                          >
+                            {provider.is_online ? "Online" : "Offline"}
+                          </span>
+                        </div>
+                        <PhotoGallery
+                          altPrefix={`${provider.full_name} work`}
+                          photos={provider.portfolio_photo_urls}
+                        />
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            className="flex-1 rounded-xl border border-[#6366F1]/40 bg-[#6366F1]/10 px-3 py-2.5 text-xs font-bold text-[#818CF8] transition hover:bg-[#4F46E5] hover:text-white disabled:opacity-50"
+                            disabled={busy}
+                            onClick={() => void submitBookingRequest(provider)}
+                            type="button"
+                          >
+                            Request This Provider
+                          </button>
+                          <button
+                            className="rounded-xl border border-white/15 bg-[#060918] px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-[#818CF8]/50"
+                            onClick={() =>
+                              void togglePublicProviderReviews(provider.user_id)
+                            }
+                            type="button"
+                          >
+                            {reviewDrawer ? "Hide Reviews" : "View Reviews"}
+                          </button>
+                        </div>
+                        {reviewDrawer === "loading" && (
+                          <p className="mt-3 text-xs text-slate-400">
+                            Loading verified reviews...
+                          </p>
+                        )}
+                        {reviewDrawer && reviewDrawer !== "loading" && (
+                          <div className="mt-3 space-y-3 rounded-xl border border-white/10 bg-[#060918]/80 p-3">
+                            <StarBreakdownChart
+                              distribution={reviewDrawer.rating_distribution}
+                              totalReviews={reviewDrawer.total_reviews}
+                            />
+                            {reviewDrawer.reviews.length === 0 ? (
+                              <p className="text-xs text-slate-400">
+                                New Provider — No Reviews Yet
+                              </p>
+                            ) : (
+                              <div className="space-y-2 border-t border-white/10 pt-2.5">
+                                {reviewDrawer.reviews.map((review) => (
+                                  <div className="text-xs" key={review.id}>
+                                    <p className="font-semibold text-slate-200">
+                                      {review.customer_label} · {"⭐".repeat(review.rating)}
+                                    </p>
+                                    {review.review_text && (
+                                      <p className="mt-0.5 text-slate-400">
+                                        {review.review_text}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
                             )}
                           </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-300">
-                            <span>★ {provider.rating_avg.toFixed(1)}</span>
-                            <span>
-                              {provider.completed_jobs_count} completed jobs
-                            </span>
-                            <span className="text-[#818CF8]">
-                              {provider.distance_km !== null
-                                ? `${provider.distance_km.toFixed(1)} km away`
-                                : provider.city || fallbackCity}
-                            </span>
-                          </div>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                            provider.is_online
-                              ? "bg-[#6366F1]/15 text-[#818CF8]"
-                              : "bg-white/10 text-slate-400"
-                          }`}
-                        >
-                          {provider.is_online ? "Online" : "Offline"}
-                        </span>
-                      </div>
-                      <PhotoGallery
-                        altPrefix={`${provider.full_name} work`}
-                        photos={provider.portfolio_photo_urls}
-                      />
-                      <button
-                        className="mt-3 w-full rounded-xl border border-[#6366F1]/40 bg-[#6366F1]/10 px-3 py-2.5 text-xs font-bold text-[#818CF8] transition hover:bg-[#4F46E5] hover:text-white disabled:opacity-50"
-                        disabled={busy}
-                        onClick={() => void submitBookingRequest(provider)}
-                        type="button"
-                      >
-                        Request This Provider
-                      </button>
-                    </article>
-                  ))}
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -3899,9 +4263,12 @@ export default function Home() {
             onBroadcastBooking={broadcastExistingBooking}
             onCancelBooking={cancelActiveBooking}
             onChoose={(id) => setSelectedBookingId(id)}
+            onDeleteReview={deleteCustomerReview}
             onDraftChange={setMessageDraft}
             onRefresh={refreshBookings}
             onSendMessage={sendMessage}
+            onSubmitReview={submitCustomerReview}
+            onUpdateReview={updateCustomerReview}
             role="customer"
             t={t}
             userId={user.id}
@@ -4084,6 +4451,7 @@ export default function Home() {
                       language={language}
                       onAccept={(counterOffer) => void acceptVisit(job, counterOffer)}
                       onChatDraftChange={setChatJobDraft}
+                      onDecline={() => void declineAvailableJob(job.id)}
                       onSendChat={sendPendingJobMessage}
                       onToggleChat={() =>
                         setChatJobId((current) =>
@@ -4170,6 +4538,11 @@ export default function Home() {
                 submitted CNIC number.
               </p>
             </div>
+
+            <ProviderReviewsAnalyticsCard
+              onLoadSummary={loadProviderReviewsSummary}
+              onReportReview={reportReview}
+            />
           </section>
         )}
 
@@ -4210,6 +4583,7 @@ export default function Home() {
                   language={language}
                   onAccept={(counterOffer) => void acceptVisit(job, counterOffer)}
                   onChatDraftChange={setChatJobDraft}
+                  onDecline={() => void declineAvailableJob(job.id)}
                   onSendChat={sendPendingJobMessage}
                   onToggleChat={() =>
                     setChatJobId((current) =>
@@ -4303,6 +4677,12 @@ export default function Home() {
           ))}
         </div>
       </nav>
+      {kycCelebrationOpen && (
+        <KycCelebrationModal
+          language={language}
+          onClose={() => setKycCelebrationOpen(false)}
+        />
+      )}
     </main>
   );
 }
@@ -4320,10 +4700,13 @@ function ActiveBookingView({
   onBroadcastBooking,
   onCancelBooking,
   onChoose,
+  onDeleteReview,
   onDraftChange,
   onRefresh,
   onSendMessage,
   onSubmitQuote,
+  onSubmitReview,
+  onUpdateReview,
   onQuoteNotesChange,
   onQuotePriceChange,
   onUpdateStatus,
@@ -4345,10 +4728,20 @@ function ActiveBookingView({
   onBroadcastBooking?: () => void;
   onCancelBooking?: () => void;
   onChoose: (id: string) => void;
+  onDeleteReview?: (reviewId: string) => Promise<void>;
   onDraftChange: (value: string) => void;
   onRefresh: () => void;
   onSendMessage: (event: React.FormEvent<HTMLFormElement>) => void;
   onSubmitQuote?: (event: React.FormEvent<HTMLFormElement>) => void;
+  onSubmitReview?: (payload: {
+    booking_id: string;
+    rating: number;
+    review_text?: string;
+  }) => Promise<void>;
+  onUpdateReview?: (
+    reviewId: string,
+    payload: { rating?: number; review_text?: string },
+  ) => Promise<void>;
   onQuoteNotesChange?: (value: string) => void;
   onQuotePriceChange?: (value: string) => void;
   onUpdateStatus?: (status: "arrived" | "in_progress" | "completed") => void;
@@ -4359,10 +4752,16 @@ function ActiveBookingView({
   userId: string;
 }) {
   const candidates = bookings.filter(isActive);
+  const completedOrExpired = bookings.filter((booking) => !isActive(booking));
+  const resolvedBooking =
+    activeBooking ?? candidates[0] ?? completedOrExpired[0];
   const otherCandidates = candidates.filter(
-    (booking) => booking.id !== activeBooking?.id,
+    (booking) => booking.id !== resolvedBooking?.id,
   );
-  const phone = activeBooking?.provider_phone;
+  const pastCandidates = completedOrExpired.filter(
+    (booking) => booking.id !== resolvedBooking?.id,
+  );
+  const phone = resolvedBooking?.provider_phone;
   const waPhone = phone ? safePhone(phone) : "";
 
   return (
@@ -4378,7 +4777,7 @@ function ActiveBookingView({
           {t.refresh}
         </button>
       </div>
-      {!activeBooking ? (
+      {!resolvedBooking ? (
         <div className="rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-8 text-center shadow-xl shadow-black/25">
           <p className="font-semibold">{t.noBookings}</p>
           {role === "customer" && (
@@ -4394,43 +4793,60 @@ function ActiveBookingView({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-[#93C5FD]">
-                    {activeBooking.category_name}
+                    {resolvedBooking.category_name}
                   </p>
                   <h2 className="mt-1 text-lg font-bold text-white">
-                    {activeBooking.address_text}
+                    {resolvedBooking.address_text}
                   </h2>
                 </div>
                 <span className="shrink-0 rounded-full border border-[#6366F1]/30 bg-[#6366F1]/15 px-3 py-1 text-xs font-bold capitalize text-[#818CF8]">
-                  {activeBooking.status === "accepted"
+                  {resolvedBooking.status === "accepted"
                     ? t.acceptedBadge
-                    : statusLabel(activeBooking.status)}
+                    : statusLabel(resolvedBooking.status)}
                 </span>
               </div>
-              <BookingStepTracker status={activeBooking.status} />
+              <BookingStepTracker status={resolvedBooking.status} />
               <p className="mt-4 text-sm leading-6 text-slate-300">
-                {cleanDescription(activeBooking.description)}
+                {cleanDescription(resolvedBooking.description)}
               </p>
               <PhotoGallery
                 altPrefix="Booking photo"
-                photos={activeBooking.photo_urls}
+                photos={resolvedBooking.photo_urls}
               />
               {role === "customer" &&
-                activeBooking.delivery_mode === "direct" &&
-                ["searching", "bidding"].includes(activeBooking.status) &&
-                !activeBooking.provider_id && (
+                resolvedBooking.status === "expired" &&
+                !resolvedBooking.provider_id && (
+                  <div className="mt-3 rounded-xl border border-amber-300/25 bg-amber-300/[0.07] p-3">
+                    <p className="text-xs font-semibold text-amber-100">
+                      This unclaimed request expired after 60 minutes.
+                    </p>
+                    <button
+                      className="mt-2.5 w-full rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-4 py-2.5 text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
+                      disabled={busy}
+                      onClick={() => onBroadcastBooking?.()}
+                      type="button"
+                    >
+                      Retry Broadcast to Nearby {resolvedBooking.category_name} Pros
+                    </button>
+                  </div>
+                )}
+              {role === "customer" &&
+                resolvedBooking.delivery_mode === "direct" &&
+                ["searching", "bidding"].includes(resolvedBooking.status) &&
+                !resolvedBooking.provider_id && (
                   <button
                     className="mt-3 w-full rounded-xl border border-[#6366F1]/35 bg-[#6366F1]/10 px-4 py-2.5 text-xs font-bold text-[#818CF8] hover:bg-[#4F46E5] hover:text-white disabled:opacity-50"
                     disabled={busy}
                     onClick={() => onBroadcastBooking?.()}
                     type="button"
                   >
-                    Broadcast to All Nearby {activeBooking.category_name} Pros
+                    Broadcast to All Nearby {resolvedBooking.category_name} Pros
                   </button>
                 )}
               <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-white/10 bg-[#060918]/80 p-3 text-sm">
                 <div>
                   <p className="text-xs text-slate-400">
-                    {activeBooking.pricing_mode === "bidding"
+                    {resolvedBooking.pricing_mode === "bidding"
                       ? language === "ur"
                         ? "متوقع بجٹ"
                         : "Expected budget"
@@ -4439,25 +4855,25 @@ function ActiveBookingView({
                         : "Visit fee"}
                   </p>
                   <p className="mt-1 font-semibold text-white">
-                    {formatPkr(activeBooking.offered_price_pkr)}
+                    {formatPkr(resolvedBooking.offered_price_pkr)}
                   </p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Final quote</p>
                   <p className="mt-1 font-semibold text-[#818CF8]">
-                    {activeBooking.quoted_price_pkr === null
+                    {resolvedBooking.quoted_price_pkr === null
                       ? "Not quoted"
-                      : formatPkr(activeBooking.quoted_price_pkr)}
+                      : formatPkr(resolvedBooking.quoted_price_pkr)}
                   </p>
                 </div>
               </div>
 
-              {!["completed", "cancelled", "disputed"].includes(
-                activeBooking.status,
+              {!["completed", "cancelled", "disputed", "expired"].includes(
+                resolvedBooking.status,
               ) && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5">
                   {role === "provider" &&
-                  !["searching", "bidding"].includes(activeBooking.status) ? (
+                  !["searching", "bidding"].includes(resolvedBooking.status) ? (
                     <p className="flex-1 text-[11px] leading-4 text-rose-200/80">
                       Commission stays due unless Admin waives; &gt;2 cancels suspends account.
                     </p>
@@ -4496,34 +4912,49 @@ function ActiveBookingView({
             </article>
           </div>
 
+          {role === "customer" &&
+            resolvedBooking.status === "completed" &&
+            onSubmitReview &&
+            onUpdateReview &&
+            onDeleteReview && (
+              <CustomerBookingReviewCard
+                bookingId={resolvedBooking.id}
+                busy={busy}
+                existingReview={resolvedBooking.my_review ?? null}
+                onDeleteReview={onDeleteReview}
+                onSubmitReview={onSubmitReview}
+                onUpdateReview={onUpdateReview}
+              />
+            )}
+
           {role === "provider" &&
-            !["searching", "bidding"].includes(activeBooking.status) &&
-            activeBooking.customer_phone && (
+            !["searching", "bidding", "expired"].includes(resolvedBooking.status) &&
+            resolvedBooking.customer_phone && (
               <article
                 className="rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-4 shadow-lg shadow-black/25"
-                data-chat-booking-id={activeBooking.id}
+                data-chat-booking-id={resolvedBooking.id}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-400">Customer unlocked</p>
                     <h3 className="mt-1 font-bold text-white">
-                      {activeBooking.customer_name}
+                      {resolvedBooking.customer_name}
                     </h3>
                     <p className="mt-1 text-sm font-semibold text-[#818CF8]" dir="ltr">
-                      {activeBooking.customer_phone}
+                      {resolvedBooking.customer_phone}
                     </p>
                   </div>
                   <div className="flex flex-col gap-2">
                     <a
                       className="rounded-lg bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-3.5 py-2 text-center text-xs font-bold text-white"
-                      href={`tel:${activeBooking.customer_phone}`}
+                      href={`tel:${resolvedBooking.customer_phone}`}
                     >
                       Call Customer
                     </a>
-                    {safePhone(activeBooking.customer_phone) && (
+                    {safePhone(resolvedBooking.customer_phone) && (
                       <a
                         className="rounded-lg border border-[#6366F1]/25 px-3.5 py-2 text-center text-xs font-semibold text-[#818CF8]"
-                        href={`https://wa.me/${safePhone(activeBooking.customer_phone)}`}
+                        href={`https://wa.me/${safePhone(resolvedBooking.customer_phone)}`}
                         rel="noreferrer"
                         target="_blank"
                       >
@@ -4536,8 +4967,8 @@ function ActiveBookingView({
             )}
 
           {role === "customer" &&
-            activeBooking.pricing_mode === "bidding" &&
-            activeBooking.status === "bidding" && (
+            resolvedBooking.pricing_mode === "bidding" &&
+            resolvedBooking.status === "bidding" && (
               <article className="rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-4 shadow-lg shadow-black/25">
                 <h3 className="font-bold text-white">
                   Provider Offers ({bids.length})
@@ -4580,12 +5011,12 @@ function ActiveBookingView({
             )}
 
           {role === "provider" &&
-            !["searching", "bidding"].includes(activeBooking.status) &&
-            typeof activeBooking.pickup_lat === "number" &&
-            typeof activeBooking.pickup_lng === "number" && (
+            !["searching", "bidding", "expired"].includes(resolvedBooking.status) &&
+            typeof resolvedBooking.pickup_lat === "number" &&
+            typeof resolvedBooking.pickup_lng === "number" && (
               <a
                 className="block rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-4 py-3 text-center text-sm font-bold text-white"
-                href={`https://www.google.com/maps/dir/?api=1&destination=${activeBooking.pickup_lat},${activeBooking.pickup_lng}`}
+                href={`https://www.google.com/maps/dir/?api=1&destination=${resolvedBooking.pickup_lat},${resolvedBooking.pickup_lng}`}
                 rel="noreferrer"
                 target="_blank"
               >
@@ -4593,12 +5024,12 @@ function ActiveBookingView({
               </a>
             )}
           {role === "customer" &&
-            ["accepted", "arrived", "in_progress"].includes(activeBooking.status) &&
-            typeof activeBooking.provider_lat === "number" &&
-            typeof activeBooking.provider_lng === "number" && (
+            ["accepted", "arrived", "in_progress"].includes(resolvedBooking.status) &&
+            typeof resolvedBooking.provider_lat === "number" &&
+            typeof resolvedBooking.provider_lng === "number" && (
               <a
                 className="block rounded-xl border border-[#6366F1]/35 bg-[#6366F1]/[0.08] px-4 py-3 text-center text-sm font-bold text-[#818CF8]"
-                href={`https://www.google.com/maps/search/?api=1&query=${activeBooking.provider_lat},${activeBooking.provider_lng}`}
+                href={`https://www.google.com/maps/search/?api=1&query=${resolvedBooking.provider_lat},${resolvedBooking.provider_lng}`}
                 rel="noreferrer"
                 target="_blank"
               >
@@ -4606,28 +5037,34 @@ function ActiveBookingView({
               </a>
             )}
 
-          {role === "customer" && activeBooking.provider_id && (
+          {role === "customer" && resolvedBooking.provider_id && (
             <article className="rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-4 shadow-lg shadow-black/25">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-xs text-slate-500">Your provider</p>
                     <span className="rounded-full bg-[#6366F1]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#818CF8]">
-                      {activeBooking.status === "accepted"
+                      {resolvedBooking.status === "accepted"
                         ? t.acceptedBadge
-                        : statusLabel(activeBooking.status)}
+                        : statusLabel(resolvedBooking.status)}
                     </span>
                   </div>
                   <h3 className="mt-1 text-base font-bold text-white">
-                    {activeBooking.provider_name || "Alyani Provider"}
+                    {resolvedBooking.provider_name || "Alyani Provider"}
                   </h3>
+                  <div className="mt-1.5">
+                    <ProviderRatingSummaryPill
+                      averageRating={Number(resolvedBooking.provider_average_rating ?? 0)}
+                      totalReviews={Number(resolvedBooking.provider_total_reviews ?? 0)}
+                    />
+                  </div>
                   {phone && (
-                    <p className="mt-1 text-sm font-semibold text-[#818CF8]" dir="ltr">
+                    <p className="mt-1.5 text-sm font-semibold text-[#818CF8]" dir="ltr">
                       {phone}
                     </p>
                   )}
                   <p className="mt-2 inline-flex items-center gap-2 rounded-full border border-[#6366F1]/20 bg-[#6366F1]/[0.06] px-2.5 py-1 text-[11px] font-semibold text-[#818CF8]">
-                    {activeBooking.provider_is_verified
+                    {resolvedBooking.provider_is_verified
                       ? "CNIC Verified"
                       : "Verification pending"}
                   </p>
@@ -4657,15 +5094,15 @@ function ActiveBookingView({
           )}
 
           {role === "customer" &&
-            activeBooking.quoted_price_pkr !== null &&
-            !activeBooking.quote_approved && (
+            resolvedBooking.quoted_price_pkr !== null &&
+            !resolvedBooking.quote_approved && (
               <div className="rounded-2xl border border-amber-200/20 bg-amber-200/[0.06] p-4">
                 <p className="text-sm font-semibold text-amber-100">
-                  Provider quote: {formatPkr(activeBooking.quoted_price_pkr)}
+                  Provider quote: {formatPkr(resolvedBooking.quoted_price_pkr)}
                 </p>
-                {activeBooking.work_notes && (
+                {resolvedBooking.work_notes && (
                   <p className="mt-2 text-sm text-slate-300">
-                    {activeBooking.work_notes}
+                    {resolvedBooking.work_notes}
                   </p>
                 )}
                 <button
@@ -4680,7 +5117,7 @@ function ActiveBookingView({
             )}
 
           {role === "provider" &&
-            ["accepted", "arrived"].includes(activeBooking.status) && (
+            ["accepted", "arrived"].includes(resolvedBooking.status) && (
             <form
               className="space-y-3 rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-4 shadow-lg shadow-black/25"
               onSubmit={onSubmitQuote}
@@ -4710,7 +5147,7 @@ function ActiveBookingView({
             </form>
           )}
 
-          {role === "provider" && activeBooking.status === "accepted" && (
+          {role === "provider" && resolvedBooking.status === "accepted" && (
             <ActionButton
               disabled={busy}
               onClick={() => onUpdateStatus?.("arrived")}
@@ -4719,9 +5156,9 @@ function ActiveBookingView({
             </ActionButton>
           )}
           {role === "provider" &&
-            activeBooking.status === "arrived" &&
-            (activeBooking.pricing_mode !== "fixed_visit" ||
-              activeBooking.quote_approved) && (
+            resolvedBooking.status === "arrived" &&
+            (resolvedBooking.pricing_mode !== "fixed_visit" ||
+              resolvedBooking.quote_approved) && (
               <ActionButton
                 disabled={busy}
                 onClick={() => onUpdateStatus?.("in_progress")}
@@ -4730,14 +5167,14 @@ function ActiveBookingView({
               </ActionButton>
             )}
           {role === "provider" &&
-            activeBooking.status === "arrived" &&
-            activeBooking.pricing_mode === "fixed_visit" &&
-            !activeBooking.quote_approved && (
+            resolvedBooking.status === "arrived" &&
+            resolvedBooking.pricing_mode === "fixed_visit" &&
+            !resolvedBooking.quote_approved && (
               <Notice kind="warning">
                 Wait for the customer to approve your quote before starting work.
               </Notice>
             )}
-          {role === "provider" && activeBooking.status === "in_progress" && (
+          {role === "provider" && resolvedBooking.status === "in_progress" && (
             <ActionButton
               disabled={busy}
               onClick={() => onUpdateStatus?.("completed")}
@@ -4749,7 +5186,7 @@ function ActiveBookingView({
           <article className="rounded-2xl border border-white/10 bg-gradient-to-b from-[#0E142F] to-[#080C21] p-4 shadow-lg shadow-black/25">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold">{t.chat}</h3>
-              {["searching", "bidding"].includes(activeBooking.status) && (
+              {["searching", "bidding"].includes(resolvedBooking.status) && (
                 <span className="rounded-full border border-amber-300/20 bg-amber-300/10 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200">
                   Phone numbers masked until accepted
                 </span>
@@ -4834,6 +5271,43 @@ function ActiveBookingView({
               </span>
               <span className="text-xs capitalize text-[#818CF8]">
                 {statusLabel(booking.status)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {pastCandidates.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Completed &amp; Past Bookings ({pastCandidates.length})
+          </h3>
+          {pastCandidates.map((booking) => (
+            <button
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#080C21] p-3 text-left transition hover:border-[#818CF8]/40"
+              key={booking.id}
+              onClick={() => onChoose(booking.id)}
+              type="button"
+            >
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-white">
+                  {booking.category_name}
+                </span>
+                <span className="mt-1 block truncate text-xs text-slate-500">
+                  {booking.address_text}
+                </span>
+              </span>
+              <span className="shrink-0 text-right">
+                <span className="block text-xs capitalize text-[#818CF8]">
+                  {statusLabel(booking.status)}
+                </span>
+                {role === "customer" && booking.status === "completed" && (
+                  <span className="mt-0.5 block text-[10px] font-semibold text-[#A78BFA]">
+                    {booking.my_review
+                      ? `Rated ${booking.my_review.rating}/5 ⭐`
+                      : "Tap to Rate"}
+                  </span>
+                )}
               </span>
             </button>
           ))}
@@ -4960,7 +5434,7 @@ function PhotoGallery({
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <span className="grid h-9 w-9 place-items-center rounded-xl border border-[#818CF8]/35 bg-[#6366F1]/15 font-black text-[#C7D2FE] shadow-[0_0_20px_rgba(99,102,241,0.2)]">
+      <span className="gemini-spark-logo h-9 w-9 rounded-xl font-black text-white">
         A
       </span>
       <span className={compact ? "text-xs font-bold tracking-[0.12em]" : "text-sm font-bold tracking-[0.16em]"}>
@@ -5079,6 +5553,7 @@ function ProviderJobCard({
   language,
   onAccept,
   onChatDraftChange,
+  onDecline,
   onSendChat,
   onToggleChat,
   t,
@@ -5094,6 +5569,7 @@ function ProviderJobCard({
   language: Language;
   onAccept: (counterOfferPkr?: number) => void;
   onChatDraftChange: (value: string) => void;
+  onDecline: () => void;
   onSendChat: (event: React.FormEvent<HTMLFormElement>) => void;
   onToggleChat: () => void;
   t: Record<string, string>;
@@ -5174,6 +5650,15 @@ function ProviderJobCard({
             type="button"
           >
             {chatOpen ? "Hide Chat" : "Chat"}
+          </button>
+          <button
+            className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-3 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-45"
+            disabled={busy}
+            onClick={onDecline}
+            title="Decline this job"
+            type="button"
+          >
+            Decline
           </button>
         </div>
 

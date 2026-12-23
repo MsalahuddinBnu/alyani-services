@@ -7,6 +7,12 @@ import {
 import type { QueryResultRow } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  maskCustomerDisplayName,
+  recalculateProviderRating,
+  sanitizeReviewText,
+} from '../reviews/rating-recalculator.js';
+import type { ModerateReviewDto } from './dto/moderate-review.dto.js';
 import { KycDecision } from './dto/review-kyc.dto.js';
 import type { ReviewKycDto } from './dto/review-kyc.dto.js';
 import type { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
@@ -110,6 +116,34 @@ interface KycRecordRow extends QueryResultRow {
   user_id: string;
   record_type: string;
   status: string;
+}
+
+interface AdminReviewRow extends QueryResultRow {
+  id: string;
+  booking_id: string;
+  provider_id: string;
+  category_name: string;
+  booking_city: string | null;
+  customer_full_name: string;
+  provider_name: string;
+  provider_average_rating: string | number;
+  provider_total_reviews: number;
+  rating: number;
+  review_text: string | null;
+  is_verified: boolean;
+  moderation_status: 'active' | 'hidden' | 'reported';
+  moderation_reason: string | null;
+  moderated_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+  audit_trail: unknown;
+}
+
+interface ReviewModerationLockRow extends QueryResultRow {
+  id: string;
+  provider_id: string;
+  rating: number;
+  moderation_status: 'active' | 'hidden' | 'reported';
 }
 
 @Injectable()
@@ -688,6 +722,134 @@ export class AdminService {
       return {
         is_verified: approved,
         reviewed_records: reviewedResult.rows,
+      };
+    });
+  }
+
+  async getReviews(statusFilter?: string) {
+    const normalizedFilter =
+      statusFilter === 'active' ||
+      statusFilter === 'hidden' ||
+      statusFilter === 'reported'
+        ? statusFilter
+        : null;
+
+    const result = await this.database.query<AdminReviewRow>(
+      `SELECT r.id, r.booking_id, r.provider_id,
+              COALESCE(sc.name_en, 'Service') AS category_name,
+              b.city AS booking_city,
+              customer.full_name AS customer_full_name,
+              provider.full_name AS provider_name,
+              pp.average_rating AS provider_average_rating,
+              pp.total_reviews AS provider_total_reviews,
+              r.rating, r.review_text, r.is_verified,
+              r.moderation_status, r.moderation_reason, r.moderated_at,
+              r.created_at, r.updated_at,
+              COALESCE(
+                (
+                  SELECT json_agg(
+                    json_build_object(
+                      'id', a.id,
+                      'previous_status', a.previous_status,
+                      'new_status', a.new_status,
+                      'reason', a.reason,
+                      'created_at', a.created_at
+                    )
+                    ORDER BY a.created_at DESC
+                  )
+                  FROM public.provider_review_moderation_audit AS a
+                  WHERE a.review_id = r.id
+                ),
+                '[]'::json
+              ) AS audit_trail
+       FROM public.provider_reviews AS r
+       JOIN public.bookings AS b ON b.id = r.booking_id
+       LEFT JOIN public.service_categories AS sc ON sc.id = b.category_id
+       JOIN public.users AS customer ON customer.id = r.customer_id
+       JOIN public.users AS provider ON provider.id = r.provider_id
+       JOIN public.provider_profiles AS pp ON pp.user_id = r.provider_id
+       WHERE r.deleted_at IS NULL
+         AND ($1::text IS NULL OR r.moderation_status = $1::text)
+       ORDER BY (r.moderation_status = 'reported') DESC, r.created_at DESC, r.id DESC
+       LIMIT 150`,
+      [normalizedFilter],
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      booking_id: row.booking_id,
+      provider_id: row.provider_id,
+      category_name: row.category_name,
+      booking_city: row.booking_city ?? null,
+      customer_label: maskCustomerDisplayName(row.customer_full_name),
+      provider_name: row.provider_name,
+      provider_average_rating:
+        Number(row.provider_total_reviews ?? 0) > 0
+          ? Number(row.provider_average_rating ?? 0)
+          : 0,
+      provider_total_reviews: Number(row.provider_total_reviews ?? 0),
+      rating: Number(row.rating),
+      review_text: sanitizeReviewText(row.review_text),
+      is_verified: Boolean(row.is_verified),
+      moderation_status: row.moderation_status,
+      moderation_reason: row.moderation_reason ?? null,
+      moderated_at: row.moderated_at,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      audit_trail: Array.isArray(row.audit_trail) ? row.audit_trail : [],
+    }));
+  }
+
+  async moderateReview(
+    reviewId: string,
+    adminUserId: string,
+    moderation: ModerateReviewDto,
+  ) {
+    return this.database.transaction(async (client) => {
+      const existingResult = await client.query<ReviewModerationLockRow>(
+        `SELECT id, provider_id, rating, moderation_status
+         FROM public.provider_reviews
+         WHERE id = $1::uuid AND deleted_at IS NULL
+         FOR UPDATE`,
+        [reviewId],
+      );
+      const existing = existingResult.rows[0];
+      if (!existing) {
+        throw new NotFoundException('Review was not found.');
+      }
+
+      const reason = moderation.reason?.trim() || null;
+      await client.query(
+        `INSERT INTO public.provider_review_moderation_audit (
+           review_id, admin_user_id, previous_status, new_status, reason
+         )
+         VALUES ($1::uuid, $2::uuid, $3::text, $4::text, $5::text)`,
+        [reviewId, adminUserId, existing.moderation_status, moderation.status, reason],
+      );
+
+      // Update moderation metadata only; never alter the customer's star score
+      await client.query(
+        `UPDATE public.provider_reviews
+         SET moderation_status = $2::text,
+             moderation_reason = $3::text,
+             moderated_by = $4::uuid,
+             moderated_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1::uuid`,
+        [reviewId, moderation.status, reason, adminUserId],
+      );
+
+      const providerRating = await recalculateProviderRating(
+        client,
+        existing.provider_id,
+      );
+
+      return {
+        review_id: reviewId,
+        rating: Number(existing.rating),
+        moderation_status: moderation.status,
+        moderation_reason: reason,
+        provider_rating: providerRating,
       };
     });
   }

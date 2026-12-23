@@ -11,6 +11,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from '../auth/auth.types.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { normalizeRatingDistribution } from '../reviews/rating-recalculator.js';
 function isUniqueViolation(error) {
     return (typeof error === 'object' &&
         error !== null &&
@@ -290,6 +291,9 @@ let ProvidersService = class ProvidersService {
                 pp.is_online,
                 pp.city,
                 pp.rating_avg,
+                pp.average_rating,
+                pp.total_reviews,
+                pp.rating_distribution,
                 pp.total_jobs,
                 GREATEST(
                   pp.total_jobs,
@@ -301,6 +305,12 @@ let ProvidersService = class ProvidersService {
                   )
                 ) AS completed_jobs_count,
                 COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
+                (
+                  ((COALESCE(pp.average_rating, 0) * COALESCE(pp.total_reviews, 0) + 19.0)
+                    / (COALESCE(pp.total_reviews, 0) + 5.0))
+                  + 0.15 * LN(1 + COALESCE(pp.total_reviews, 0))
+                  + COALESCE(recent_rev.recency_boost, 0)
+                ) AS discovery_score,
                 CASE
                   WHEN pp.current_location IS NOT NULL THEN
                     ST_Distance(
@@ -316,6 +326,18 @@ let ProvidersService = class ProvidersService {
          JOIN public.users AS u ON u.id = pp.user_id
          JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
          JOIN public.service_categories AS sc ON sc.id = ps.category_id
+         LEFT JOIN LATERAL (
+           SELECT
+             CASE
+               WHEN MAX(r.created_at) > NOW() - INTERVAL '30 days' THEN 0.25
+               WHEN MAX(r.created_at) > NOW() - INTERVAL '90 days' THEN 0.10
+               ELSE 0
+             END AS recency_boost
+           FROM public.provider_reviews AS r
+           WHERE r.provider_id = pp.user_id
+             AND r.deleted_at IS NULL
+             AND r.moderation_status <> 'hidden'
+         ) AS recent_rev ON TRUE
          WHERE pp.is_verified = TRUE
            AND pp.is_locked = FALSE
            AND u.is_active = TRUE
@@ -340,23 +362,32 @@ let ProvidersService = class ProvidersService {
              )
            )
          ORDER BY pp.is_online DESC,
+                  discovery_score DESC,
                   distance_km ASC NULLS LAST,
-                  pp.rating_avg DESC,
                   completed_jobs_count DESC`, [query.lat, query.lng, query.category_id, radiusKm, city]);
-            return result.rows.map((provider) => ({
-                user_id: provider.user_id,
-                full_name: provider.full_name,
-                is_verified: Boolean(provider.is_verified),
-                is_online: Boolean(provider.is_online),
-                city: provider.city ?? null,
-                rating_avg: Number(provider.rating_avg),
-                total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
-                completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
-                portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
-                    ? provider.portfolio_photo_urls
-                    : [],
-                distance_km: provider.distance_km === null ? null : Number(provider.distance_km),
-            }));
+            return result.rows.map((provider) => {
+                const totalReviews = Number(provider.total_reviews ?? 0);
+                const avgRating = totalReviews > 0
+                    ? Number(provider.average_rating ?? provider.rating_avg ?? 0)
+                    : 0;
+                return {
+                    user_id: provider.user_id,
+                    full_name: provider.full_name,
+                    is_verified: Boolean(provider.is_verified),
+                    is_online: Boolean(provider.is_online),
+                    city: provider.city ?? null,
+                    rating_avg: avgRating,
+                    average_rating: avgRating,
+                    total_reviews: totalReviews,
+                    rating_distribution: normalizeRatingDistribution(provider.rating_distribution),
+                    total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+                    completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+                    portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+                        ? provider.portfolio_photo_urls
+                        : [],
+                    distance_km: provider.distance_km === null ? null : Number(provider.distance_km),
+                };
+            });
         }
         const result = await this.database.query(`SELECT pp.user_id,
               u.full_name,
@@ -364,6 +395,9 @@ let ProvidersService = class ProvidersService {
               pp.is_online,
               pp.city,
               pp.rating_avg,
+              pp.average_rating,
+              pp.total_reviews,
+              pp.rating_distribution,
               pp.total_jobs,
               GREATEST(
                 pp.total_jobs,
@@ -375,11 +409,29 @@ let ProvidersService = class ProvidersService {
                 )
               ) AS completed_jobs_count,
               COALESCE(pp.portfolio_photo_urls, '{}'::text[]) AS portfolio_photo_urls,
+              (
+                ((COALESCE(pp.average_rating, 0) * COALESCE(pp.total_reviews, 0) + 19.0)
+                  / (COALESCE(pp.total_reviews, 0) + 5.0))
+                + 0.15 * LN(1 + COALESCE(pp.total_reviews, 0))
+                + COALESCE(recent_rev.recency_boost, 0)
+              ) AS discovery_score,
               NULL::double precision AS distance_km
        FROM public.provider_profiles AS pp
        JOIN public.users AS u ON u.id = pp.user_id
        JOIN public.provider_services AS ps ON ps.provider_id = pp.user_id
        JOIN public.service_categories AS sc ON sc.id = ps.category_id
+       LEFT JOIN LATERAL (
+         SELECT
+           CASE
+             WHEN MAX(r.created_at) > NOW() - INTERVAL '30 days' THEN 0.25
+             WHEN MAX(r.created_at) > NOW() - INTERVAL '90 days' THEN 0.10
+             ELSE 0
+           END AS recency_boost
+         FROM public.provider_reviews AS r
+         WHERE r.provider_id = pp.user_id
+           AND r.deleted_at IS NULL
+           AND r.moderation_status <> 'hidden'
+       ) AS recent_rev ON TRUE
        WHERE pp.is_verified = TRUE
          AND pp.is_locked = FALSE
          AND u.is_active = TRUE
@@ -387,21 +439,30 @@ let ProvidersService = class ProvidersService {
          AND ps.category_id = $1
          AND pp.city IS NOT NULL
          AND LOWER(TRIM(pp.city)) = LOWER(TRIM($2))
-       ORDER BY pp.is_online DESC, pp.rating_avg DESC, completed_jobs_count DESC`, [query.category_id, city]);
-        return result.rows.map((provider) => ({
-            user_id: provider.user_id,
-            full_name: provider.full_name,
-            is_verified: Boolean(provider.is_verified),
-            is_online: Boolean(provider.is_online),
-            city: provider.city ?? null,
-            rating_avg: Number(provider.rating_avg),
-            total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
-            completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
-            portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
-                ? provider.portfolio_photo_urls
-                : [],
-            distance_km: null,
-        }));
+       ORDER BY pp.is_online DESC, discovery_score DESC, completed_jobs_count DESC`, [query.category_id, city]);
+        return result.rows.map((provider) => {
+            const totalReviews = Number(provider.total_reviews ?? 0);
+            const avgRating = totalReviews > 0
+                ? Number(provider.average_rating ?? provider.rating_avg ?? 0)
+                : 0;
+            return {
+                user_id: provider.user_id,
+                full_name: provider.full_name,
+                is_verified: Boolean(provider.is_verified),
+                is_online: Boolean(provider.is_online),
+                city: provider.city ?? null,
+                rating_avg: avgRating,
+                average_rating: avgRating,
+                total_reviews: totalReviews,
+                rating_distribution: normalizeRatingDistribution(provider.rating_distribution),
+                total_jobs: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+                completed_jobs_count: Number(provider.completed_jobs_count ?? provider.total_jobs ?? 0),
+                portfolio_photo_urls: Array.isArray(provider.portfolio_photo_urls)
+                    ? provider.portfolio_photo_urls
+                    : [],
+                distance_km: null,
+            };
+        });
     }
     assertProvider(user) {
         if (user.role !== AuthRole.Provider) {

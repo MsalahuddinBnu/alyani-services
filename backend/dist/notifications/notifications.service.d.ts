@@ -18,6 +18,13 @@ export declare class NotificationsService {
     getUnreadCount(userId: string): Promise<{
         unread_count: number;
     }>;
+    deleteOne(userId: string, notificationId: string): Promise<{
+        deleted: true;
+        id: string;
+    }>;
+    deleteAll(userId: string): Promise<{
+        deleted: number;
+    }>;
     markRead(userId: string, notificationId: string): Promise<UserNotification>;
     markBookingRead(userId: string, bookingId: string): Promise<{
         updated: number;

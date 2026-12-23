@@ -118,6 +118,14 @@ export class BookingsController {
     return this.bookingsService.acceptBid(user, bookingId, bidId);
   }
 
+  @Post(':id/decline')
+  declineJob(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.bookingsService.declineJob(user, bookingId);
+  }
+
   @Patch(':id/status')
   updateStatus(
     @CurrentUser() user: AuthenticatedUser,

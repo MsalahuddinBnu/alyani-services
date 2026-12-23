@@ -28,6 +28,52 @@
   --font-sans: Arial, Helvetica, sans-serif;
 }
 
+@property --alyani-border-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes alyani-border-spin {
+  to {
+    --alyani-border-angle: 360deg;
+  }
+}
+
+.gemini-spark-logo {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(145deg, rgba(14, 20, 47, 0.98), rgba(6, 9, 24, 0.98))
+      padding-box,
+    conic-gradient(
+        from var(--alyani-border-angle),
+        rgba(79, 70, 229, 0.28) 0deg,
+        #4f46e5 140deg,
+        #3b82f6 210deg,
+        #7c3aed 280deg,
+        #a78bfa 330deg,
+        rgba(79, 70, 229, 0.28) 360deg
+      )
+      border-box;
+  box-shadow: 0 0 18px rgba(99, 102, 241, 0.34), 0 0 28px rgba(124, 58, 237, 0.2);
+  animation: alyani-border-spin 4s linear infinite;
+  transform: translateZ(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gemini-spark-logo {
+    animation: none;
+    background: linear-gradient(
+      135deg,
+      rgba(79, 70, 229, 0.65),
+      rgba(124, 58, 237, 0.55)
+    );
+  }
+}
+
 * {
   box-sizing: border-box;
 }

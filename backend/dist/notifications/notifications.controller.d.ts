@@ -23,4 +23,11 @@ export declare class NotificationsController {
     unsubscribePush(user: AuthenticatedUser, endpoint?: string): Promise<{
         success: true;
     }>;
+    deleteAll(user: AuthenticatedUser): Promise<{
+        deleted: number;
+    }>;
+    deleteOne(user: AuthenticatedUser, notificationId: string): Promise<{
+        deleted: true;
+        id: string;
+    }>;
 }

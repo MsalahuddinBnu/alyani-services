@@ -1,6 +1,7 @@
 import type { QueryResultRow } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import type { ModerateReviewDto } from './dto/moderate-review.dto.js';
 import type { ReviewKycDto } from './dto/review-kyc.dto.js';
 import type { UpdateCategoryCommissionDto } from './dto/update-category-commission.dto.js';
 import type { UpdateCommissionSettingsDto } from './dto/update-commission-settings.dto.js';
@@ -138,5 +139,32 @@ export declare class AdminService {
     reviewKyc(recordId: string, review: ReviewKycDto): Promise<{
         is_verified: boolean;
         reviewed_records: any[];
+    }>;
+    getReviews(statusFilter?: string): Promise<{
+        id: string;
+        booking_id: string;
+        provider_id: string;
+        category_name: string;
+        booking_city: string | null;
+        customer_label: string;
+        provider_name: string;
+        provider_average_rating: number;
+        provider_total_reviews: number;
+        rating: number;
+        review_text: string | null;
+        is_verified: boolean;
+        moderation_status: "active" | "hidden" | "reported";
+        moderation_reason: string | null;
+        moderated_at: Date | null;
+        created_at: Date;
+        updated_at: Date;
+        audit_trail: any[];
+    }[]>;
+    moderateReview(reviewId: string, adminUserId: string, moderation: ModerateReviewDto): Promise<{
+        review_id: string;
+        rating: number;
+        moderation_status: "active" | "hidden" | "reported";
+        moderation_reason: string | null;
+        provider_rating: import("../reviews/rating-recalculator.js").ProviderRatingAggregate;
     }>;
 }

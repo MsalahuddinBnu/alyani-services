@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -10,6 +12,8 @@ import {
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
+import { ListReviewsQueryDto } from '../reviews/dto/list-reviews.dto.js';
+import { ReviewsService } from '../reviews/reviews.service.js';
 import { NearbyProvidersDto } from './dto/nearby-providers.dto.js';
 import { UpdateProviderStatusDto } from './dto/update-provider-status.dto.js';
 import { ProviderOnboardingDto } from './dto/provider-onboarding.dto.js';
@@ -17,7 +21,10 @@ import { ProvidersService } from './providers.service.js';
 
 @Controller('providers')
 export class ProvidersController {
-  constructor(private readonly providersService: ProvidersService) {}
+  constructor(
+    private readonly providersService: ProvidersService,
+    private readonly reviewsService: ReviewsService,
+  ) {}
 
   @Post('onboarding')
   @UseGuards(JwtAuthGuard)
@@ -46,5 +53,13 @@ export class ProvidersController {
   @Get('nearby')
   findNearby(@Query() query: NearbyProvidersDto) {
     return this.providersService.findNearby(query);
+  }
+
+  @Get(':providerId/reviews')
+  getProviderReviews(
+    @Param('providerId', ParseUUIDPipe) providerId: string,
+    @Query() query: ListReviewsQueryDto,
+  ) {
+    return this.reviewsService.getPublicProviderReviews(providerId, query);
   }
 }

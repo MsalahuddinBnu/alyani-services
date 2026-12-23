@@ -10,7 +10,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Delete, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Post, Patch, UseGuards, } from '@nestjs/common';
+import { Body, Delete, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Post, Patch, Query, UseGuards, } from '@nestjs/common';
 import { AdminOnlyGuard } from '../auth/admin-only.guard.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { AdminService } from './admin.service.js';
@@ -23,6 +23,7 @@ import { UpdateProviderSkillsDto } from './dto/update-provider-skills.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { DeleteBookingsDto } from './dto/delete-bookings.dto.js';
+import { ModerateReviewDto } from './dto/moderate-review.dto.js';
 let AdminController = class AdminController {
     adminService;
     constructor(adminService) {
@@ -75,6 +76,12 @@ let AdminController = class AdminController {
     }
     reviewKyc(recordId, review) {
         return this.adminService.reviewKyc(recordId, review);
+    }
+    getReviews(status) {
+        return this.adminService.getReviews(status);
+    }
+    moderateReview(user, reviewId, moderation) {
+        return this.adminService.moderateReview(reviewId, user.id, moderation);
     }
 };
 __decorate([
@@ -193,6 +200,22 @@ __decorate([
     __metadata("design:paramtypes", [String, ReviewKycDto]),
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "reviewKyc", null);
+__decorate([
+    Get('reviews'),
+    __param(0, Query('status')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getReviews", null);
+__decorate([
+    Patch('reviews/:reviewId/moderation'),
+    __param(0, CurrentUser()),
+    __param(1, Param('reviewId', ParseUUIDPipe)),
+    __param(2, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, ModerateReviewDto]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "moderateReview", null);
 AdminController = __decorate([
     Controller('admin'),
     UseGuards(JwtAuthGuard, AdminOnlyGuard),

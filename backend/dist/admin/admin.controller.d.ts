@@ -8,6 +8,7 @@ import { UpdateProviderSkillsDto } from './dto/update-provider-skills.dto.js';
 import { SettleWalletDto } from '../wallet/dto/settle-wallet.dto.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { DeleteBookingsDto } from './dto/delete-bookings.dto.js';
+import { ModerateReviewDto } from './dto/moderate-review.dto.js';
 export declare class AdminController {
     private readonly adminService;
     constructor(adminService: AdminService);
@@ -130,5 +131,32 @@ export declare class AdminController {
     reviewKyc(recordId: string, review: ReviewKycDto): Promise<{
         is_verified: boolean;
         reviewed_records: any[];
+    }>;
+    getReviews(status?: string): Promise<{
+        id: string;
+        booking_id: string;
+        provider_id: string;
+        category_name: string;
+        booking_city: string | null;
+        customer_label: string;
+        provider_name: string;
+        provider_average_rating: number;
+        provider_total_reviews: number;
+        rating: number;
+        review_text: string | null;
+        is_verified: boolean;
+        moderation_status: "active" | "hidden" | "reported";
+        moderation_reason: string | null;
+        moderated_at: Date | null;
+        created_at: Date;
+        updated_at: Date;
+        audit_trail: any[];
+    }[]>;
+    moderateReview(user: AuthenticatedUser, reviewId: string, moderation: ModerateReviewDto): Promise<{
+        review_id: string;
+        rating: number;
+        moderation_status: "active" | "hidden" | "reported";
+        moderation_reason: string | null;
+        provider_rating: import("../reviews/rating-recalculator.js").ProviderRatingAggregate;
     }>;
 }

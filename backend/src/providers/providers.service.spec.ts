@@ -1,7 +1,10 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { AuthRole } from '../auth/auth.types.js';
+import { ProviderOnboardingDto } from './dto/provider-onboarding.dto.js';
 import { ProvidersService } from './providers.service.js';
 
 describe('ProvidersService', () => {
@@ -179,7 +182,7 @@ describe('ProvidersService', () => {
     expect(database.transaction).not.toHaveBeenCalled();
   });
 
-  it('discovers verified providers by GPS radius and exposes status without phone/address', async () => {
+  it('discovers verified providers by GPS radius and exposes weighted rating without phone/address', async () => {
     const database = {
       query: vi.fn().mockResolvedValueOnce({
         rows: [
@@ -190,6 +193,9 @@ describe('ProvidersService', () => {
             is_online: true,
             city: 'Dera Ghazi Khan',
             rating_avg: '4.85',
+            average_rating: '4.85',
+            total_reviews: 32,
+            rating_distribution: { '1': 0, '2': 0, '3': 1, '4': 3, '5': 28 },
             total_jobs: 12,
             completed_jobs_count: 14,
             distance_km: 3.4,
@@ -200,7 +206,10 @@ describe('ProvidersService', () => {
             is_verified: true,
             is_online: false,
             city: 'Dera Ghazi Khan',
-            rating_avg: '4.50',
+            rating_avg: '5.00',
+            average_rating: '0.00',
+            total_reviews: 0,
+            rating_distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
             total_jobs: 2,
             completed_jobs_count: 2,
             distance_km: 6.1,
@@ -229,13 +238,21 @@ describe('ProvidersService', () => {
       is_online: true,
       city: 'Dera Ghazi Khan',
       rating_avg: 4.85,
+      average_rating: 4.85,
+      total_reviews: 32,
+      rating_distribution: { '1': 0, '2': 0, '3': 1, '4': 3, '5': 28 },
       total_jobs: 14,
       completed_jobs_count: 14,
       portfolio_photo_urls: [],
       distance_km: 3.4,
     });
+    // Zero-review providers must never receive a fabricated 5.0 rating
+    expect(results[1]?.average_rating).toBe(0);
+    expect(results[1]?.rating_avg).toBe(0);
+    expect(results[1]?.total_reviews).toBe(0);
     expect(results[0]).not.toHaveProperty('phone');
     expect(results[1]?.is_online).toBe(false);
+    expect(database.query.mock.calls[0]?.[0]).toContain('discovery_score');
   });
 
   it('falls back to city discovery for verified providers when GPS coordinates are unavailable', async () => {
@@ -248,7 +265,10 @@ describe('ProvidersService', () => {
             is_verified: true,
             is_online: true,
             city: 'Jampur',
-            rating_avg: '5.00',
+            rating_avg: '4.90',
+            average_rating: '4.90',
+            total_reviews: 10,
+            rating_distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 9 },
             total_jobs: 5,
             completed_jobs_count: 5,
             distance_km: null,
@@ -273,7 +293,10 @@ describe('ProvidersService', () => {
         is_verified: true,
         is_online: true,
         city: 'Jampur',
-        rating_avg: 5,
+        rating_avg: 4.9,
+        average_rating: 4.9,
+        total_reviews: 10,
+        rating_distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 9 },
         total_jobs: 5,
         completed_jobs_count: 5,
         portfolio_photo_urls: [],
@@ -283,12 +306,6 @@ describe('ProvidersService', () => {
   });
 
   it('normalizes 03XXXXXXXXX mobile numbers and validates up to 3 showcase JPEG photos', async () => {
-    const { plainToInstance } = await import('class-transformer');
-    const { validate } = await import('class-validator');
-    const { ProviderOnboardingDto } = await import(
-      './dto/provider-onboarding.dto.js'
-    );
-
     const jpegDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
     const localDto = plainToInstance(ProviderOnboardingDto, {
       ...onboarding,

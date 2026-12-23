@@ -41,6 +41,12 @@ let NotificationsController = class NotificationsController {
     unsubscribePush(user, endpoint) {
         return this.notifications.removePushSubscription(user.id, endpoint);
     }
+    deleteAll(user) {
+        return this.notifications.deleteAll(user.id);
+    }
+    deleteOne(user, notificationId) {
+        return this.notifications.deleteOne(user.id, notificationId);
+    }
 };
 __decorate([
     Get(),
@@ -96,6 +102,21 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], NotificationsController.prototype, "unsubscribePush", null);
+__decorate([
+    Delete(),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "deleteAll", null);
+__decorate([
+    Delete(':id'),
+    __param(0, CurrentUser()),
+    __param(1, Param('id', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], NotificationsController.prototype, "deleteOne", null);
 NotificationsController = __decorate([
     Controller('notifications'),
     UseGuards(JwtAuthGuard),

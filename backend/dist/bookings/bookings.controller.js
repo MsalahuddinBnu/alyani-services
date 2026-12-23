@@ -57,6 +57,9 @@ let BookingsController = class BookingsController {
     acceptBid(user, bookingId, bidId) {
         return this.bookingsService.acceptBid(user, bookingId, bidId);
     }
+    declineJob(user, bookingId) {
+        return this.bookingsService.declineJob(user, bookingId);
+    }
     updateStatus(user, bookingId, update) {
         return this.bookingsService.updateStatus(user, bookingId, update.status);
     }
@@ -152,6 +155,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, String, String]),
     __metadata("design:returntype", void 0)
 ], BookingsController.prototype, "acceptBid", null);
+__decorate([
+    Post(':id/decline'),
+    __param(0, CurrentUser()),
+    __param(1, Param('id', ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], BookingsController.prototype, "declineJob", null);
 __decorate([
     Patch(':id/status'),
     __param(0, CurrentUser()),

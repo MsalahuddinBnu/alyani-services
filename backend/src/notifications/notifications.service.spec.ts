@@ -253,4 +253,29 @@ describe('NotificationsService', () => {
       expect.arrayContaining(['owner-id', 'NEW_MESSAGE', 'message-id']),
     );
   });
+
+  it('enforces 24h unseen and 30m seen notification retention and ownership-checked deletion', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rowCount: 3 });
+    const service = new NotificationsService(
+      { query } as unknown as DatabaseService,
+      makeConfig({}),
+    );
+
+    await service.getForUser('owner-id');
+    const cleanupSql = String(query.mock.calls[0]?.[0] ?? '');
+    expect(cleanupSql).toContain("INTERVAL '24 hours'");
+    expect(cleanupSql).toContain("INTERVAL '30 minutes'");
+
+    await expect(
+      service.deleteOne('other-user', 'notification-1'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    await expect(service.deleteAll('owner-id')).resolves.toEqual({
+      deleted: 3,
+    });
+  });
 });

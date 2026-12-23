@@ -39,6 +39,12 @@ export interface MessageRow extends QueryResultRow {
   sender_id: string;
   content: string;
   created_at: Date;
+  delivered_at: Date | null;
+  seen_at: Date | null;
+}
+
+interface UnreadMessageCountRow extends QueryResultRow {
+  unread_count: number;
 }
 
 interface ProviderProfileRow extends QueryResultRow {
@@ -71,9 +77,12 @@ export class SocialService {
     const rawContent = message.content.trim();
     const content = isAccepted ? rawContent : maskPhoneNumbers(rawContent);
     const result = await this.database.query<MessageRow>(
-      `INSERT INTO public.messages (booking_id, sender_id, content)
-       VALUES ($1, $2, $3)
-       RETURNING id, booking_id, sender_id, content, created_at`,
+      `INSERT INTO public.messages (
+         booking_id, sender_id, content, delivered_at
+       )
+       VALUES ($1, $2, $3, NOW())
+       RETURNING id, booking_id, sender_id, content, created_at,
+                 delivered_at, seen_at`,
       [bookingId, user.id, content],
     );
     const savedMessage = result.rows[0];
@@ -98,8 +107,10 @@ export class SocialService {
           title_ur: 'بکنگ کا نیا پیغام',
           body_en: preview,
           body_ur: preview,
+          type: 'NEW_MESSAGE',
           event_key: `chat-msg:${savedMessage.id}`,
           booking_id: bookingId,
+          message_id: savedMessage.id,
         },
       );
     }
@@ -108,21 +119,67 @@ export class SocialService {
   }
 
   async getMessages(user: AuthenticatedUser, bookingId: string) {
-    const booking = await this.assertBookingParticipant(user, bookingId);
-    const isAccepted = !['searching', 'bidding'].includes(booking.status);
-    const result = await this.database.query<MessageRow>(
-      `SELECT id, booking_id, sender_id, content, created_at
-       FROM public.messages
-       WHERE booking_id = $1
-       ORDER BY created_at ASC, id ASC`,
-      [bookingId],
-    );
-    return isAccepted
-      ? result.rows
-      : result.rows.map((row) => ({
-          ...row,
-          content: maskPhoneNumbers(row.content),
-        }));
+    return this.database.transaction(async (client) => {
+      const booking = await this.assertBookingParticipant(
+        user,
+        bookingId,
+        client,
+      );
+      const isAccepted = !['searching', 'bidding'].includes(booking.status);
+      await client.query(
+        `UPDATE public.messages
+         SET delivered_at = COALESCE(delivered_at, NOW())
+         WHERE booking_id = $1::uuid
+           AND sender_id <> $2::uuid
+           AND delivered_at IS NULL`,
+        [bookingId, user.id],
+      );
+      const result = await client.query<MessageRow>(
+        `SELECT id, booking_id, sender_id, content, created_at,
+                delivered_at, seen_at
+         FROM public.messages
+         WHERE booking_id = $1::uuid
+         ORDER BY created_at ASC, id ASC`,
+        [bookingId],
+      );
+      return isAccepted
+        ? result.rows
+        : result.rows.map((row) => ({
+            ...row,
+            content: maskPhoneNumbers(row.content),
+          }));
+    });
+  }
+
+  async markConversationSeen(
+    user: AuthenticatedUser,
+    bookingId: string,
+  ): Promise<{ updated: number; unread_count: number }> {
+    return this.database.transaction(async (client) => {
+      await this.assertBookingParticipant(user, bookingId, client);
+      const result = await client.query(
+        `UPDATE public.messages
+         SET delivered_at = COALESCE(delivered_at, NOW()),
+             seen_at = COALESCE(seen_at, NOW())
+         WHERE booking_id = $1::uuid
+           AND sender_id <> $2::uuid
+           AND seen_at IS NULL`,
+        [bookingId, user.id],
+      );
+      const unread = await this.countUnreadMessages(user.id, client);
+      return {
+        updated: result.rowCount ?? 0,
+        unread_count: unread,
+      };
+    });
+  }
+
+  async getUnreadChatCount(
+    user: AuthenticatedUser,
+  ): Promise<{ unread_count: number }> {
+    return {
+      unread_count: await this.countUnreadMessages(user.id),
+    };
   }
 
   async submitKyc(user: AuthenticatedUser, request: SubmitKycDto) {
@@ -209,12 +266,12 @@ export class SocialService {
   private async assertBookingParticipant(
     user: AuthenticatedUser,
     bookingId: string,
+    client?: PoolClient,
   ): Promise<BookingChatRow> {
     if (user.role !== AuthRole.Customer && user.role !== AuthRole.Provider) {
       throw new ForbiddenException('Only booking participants can access chat.');
     }
-    const result = await this.database.query<BookingChatRow>(
-      `SELECT b.id, b.customer_id, b.provider_id, b.category_id, b.status
+    const query = `SELECT b.id, b.customer_id, b.provider_id, b.category_id, b.status
        FROM public.bookings AS b
        WHERE b.id = $1
          AND (
@@ -235,14 +292,42 @@ export class SocialService {
                  AND pp.is_locked = FALSE
              )
            )
-         )`,
-      [bookingId, user.id, user.role],
-    );
+         )`;
+    const values = [bookingId, user.id, user.role];
+    const result = client
+      ? await client.query<BookingChatRow>(query, values)
+      : await this.database.query<BookingChatRow>(query, values);
     const booking = result.rows[0];
     if (!booking) {
       throw new NotFoundException('Booking was not found for this user.');
     }
     return booking;
+  }
+
+  private async countUnreadMessages(
+    userId: string,
+    client?: PoolClient,
+  ): Promise<number> {
+    const query = `SELECT COUNT(*)::int AS unread_count
+       FROM public.messages AS m
+       JOIN public.bookings AS b ON b.id = m.booking_id
+       WHERE m.sender_id <> $1::uuid
+         AND m.seen_at IS NULL
+         AND (
+           b.customer_id = $1::uuid
+           OR b.provider_id = $1::uuid
+           OR EXISTS (
+             SELECT 1
+             FROM public.booking_provider_requests AS request
+             WHERE request.booking_id = b.id
+               AND request.provider_id = $1::uuid
+               AND request.status IN ('pending', 'accepted')
+           )
+         )`;
+    const result = client
+      ? await client.query<UnreadMessageCountRow>(query, [userId])
+      : await this.database.query<UnreadMessageCountRow>(query, [userId]);
+    return result.rows[0]?.unread_count ?? 0;
   }
 
   private assertProvider(user: AuthenticatedUser): void {

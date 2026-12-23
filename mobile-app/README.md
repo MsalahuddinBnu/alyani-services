@@ -43,8 +43,16 @@ launch. Acceptance immediately records commission and increments the provider's
 picked-customer count. Providers who reach an enabled commission limit must
 settle their balance and wait for an admin to explicitly unblock them.
 
-Apply `infra/migrations/005_provider_onboarding.sql`,
-`infra/migrations/006_commission_enforcement.sql`, and
-`infra/migrations/007_activate_service_categories.sql` before deploying the
-new backend and mobile app versions. The category migration ensures all 17
-categories are active, so they remain bookable even when no providers are nearby.
+Apply `infra/migrations/001_initial_schema.sql` through
+`infra/migrations/010_whatsapp_notifications_and_read_receipts.sql` in order
+before deploying the new backend and mobile app versions. The mobile app uses
+the authenticated unread-count APIs to restore its app badge and polls while
+visible; chat seen receipts are sent only for an open conversation.
+
+Web notifications use the browser/Android default notification channel for
+sound. A PWA cannot configure a custom Android notification-channel sound, so
+system sound and silent-mode behavior remain controlled by Android and browser
+settings.
+
+Run the app's checks from `mobile-app/` with `npm test`, `npm run lint`, and
+`npm run build`.

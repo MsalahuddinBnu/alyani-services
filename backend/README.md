@@ -18,13 +18,11 @@ The mobile app's `/auth/dev-login` fallback is available only when
 the admin-only OTP flow; OTP endpoints reject customer/provider requests.
 Configure real admin OTP delivery before enabling admin OTP in production.
 
-Apply `infra/migrations/005_provider_onboarding.sql`,
-`infra/migrations/006_commission_enforcement.sql`, and
-`infra/migrations/007_activate_service_categories.sql` before deploying this
-version. Migration 006 adds platform and provider commission limits and the
-picked-customer counter. Migration 007 ensures all 17 service categories are
-present and active. `GET /categories` returns every active row, while the admin
-category endpoint also returns inactive rows for management.
+Apply `infra/migrations/001_initial_schema.sql` through
+`infra/migrations/010_whatsapp_notifications_and_read_receipts.sql` in order
+before deploying this version. Migration 010 adds notification types and
+timestamps, idempotent message-linked notifications, and delivered/seen chat
+receipts without removing the legacy notification fields.
 
 Deploy `admin-web` and `mobile-app` as independent Next.js frontends. Set
 `NEXT_PUBLIC_API_URL` in each frontend's environment to the full deployed
@@ -60,6 +58,14 @@ Providers cannot go online until the admin approves that record.
 Booking, wallet, admin, chat, and KYC routes require a JWT. Only admin accounts
 can update service commission/visit-fee settings, global or per-provider
 commission limits, or review KYC.
+
+Authenticated notification endpoints include `GET /notifications`,
+`GET /notifications/unread-count`, `PATCH /notifications/:id/read`, and
+`PATCH /notifications/bookings/:bookingId/read`. Chat clients can read the
+authoritative unread-message count at `GET /chat/unread-count`; `GET
+/bookings/:bookingId/messages` records delivery after an authorized fetch, and
+`POST /bookings/:bookingId/messages/seen` records incoming messages as seen
+only while the participant is viewing that conversation.
 
 The mobile client reads every service category from `GET /categories`, provider jobs
 from `GET /bookings/available`, and a participant's own bookings from

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { CategoryIconBadge, NavIcon } from "@/components/CategoryIcons";
 import { CityPickerTrigger } from "@/components/CityPickerModal";
@@ -154,10 +154,24 @@ type Message = {
   sender_id: string;
   content: string;
   created_at: string;
+  delivered_at: string | null;
+  seen_at: string | null;
 };
+
+type NotificationType =
+  | "NEW_REQUEST"
+  | "BOOKING_ACCEPTED"
+  | "COUNTER_OFFER"
+  | "NEW_MESSAGE";
 
 type AppNotification = {
   id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  message_id: string | null;
+  booking_id: string | null;
+  read_at: string | null;
   title_en: string;
   title_ur: string;
   body_en: string;
@@ -226,6 +240,9 @@ const text = {
     dismiss: "Dismiss",
     noNotifications: "No notifications yet.",
     notificationError: "Could not load notifications.",
+    loadingNotifications: "Loading notifications...",
+    offlineNotifications: "Offline — showing the last synced notifications.",
+    unreadChats: "Unread chat messages",
     submit: "Send booking request",
     online: "Online",
     offline: "Offline",
@@ -278,6 +295,9 @@ const text = {
     dismiss: "بند کریں",
     noNotifications: "ابھی کوئی اطلاع نہیں۔",
     notificationError: "اطلاعات لوڈ نہیں ہو سکیں۔",
+    loadingNotifications: "اطلاعات لوڈ ہو رہی ہیں...",
+    offlineNotifications: "آف لائن — آخری محفوظ شدہ اطلاعات دکھائی جا رہی ہیں۔",
+    unreadChats: "چیٹ کے بغیر پڑھے پیغامات",
     submit: "بکنگ کی درخواست بھیجیں",
     online: "آن لائن",
     offline: "آف لائن",
@@ -383,6 +403,64 @@ async function apiRequest<T>(
   return payload as T;
 }
 
+function syncAppBadge(unreadCount: number) {
+  if (typeof navigator === "undefined") return;
+  const badgeNavigator = navigator as Navigator & {
+    setAppBadge?: (count?: number) => Promise<void>;
+    clearAppBadge?: () => Promise<void>;
+  };
+  try {
+    const result =
+      unreadCount > 0
+        ? badgeNavigator.setAppBadge?.(unreadCount)
+        : badgeNavigator.clearAppBadge?.();
+    void result?.catch(() => undefined);
+  } catch {
+    // The Badging API is optional and may be denied by the browser.
+  }
+}
+
+async function markConversationSeen(token: string, bookingId: string) {
+  const receipt = await apiRequest<{ updated: number }>(
+    `/bookings/${bookingId}/messages/seen`,
+    token,
+    { method: "POST" },
+  );
+  if (receipt.updated === 0) return;
+
+  const result = await apiRequest<{ unread_count: number }>(
+    `/notifications/bookings/${bookingId}/read`,
+    token,
+    { method: "PATCH" },
+  );
+  window.dispatchEvent(
+    new CustomEvent("alyani-notification-count", {
+      detail: result.unread_count,
+    }),
+  );
+  void navigator.serviceWorker?.ready
+    .then((registration) =>
+      registration.active?.postMessage({
+        type: "notification:booking-read",
+        booking_id: bookingId,
+      }),
+    )
+    .catch((serviceWorkerError: unknown) =>
+      console.error("Could not dismiss read booking notifications.", serviceWorkerError),
+    );
+  void apiRequest<{ unread_count: number }>("/chat/unread-count", token)
+    .then((count) => {
+      window.dispatchEvent(
+        new CustomEvent("alyani-chat-count", {
+          detail: count.unread_count,
+        }),
+      );
+    })
+    .catch((countError: unknown) =>
+      console.error("Could not refresh the unread chat count.", countError),
+    );
+}
+
 function formatPkr(amount: number) {
   return new Intl.NumberFormat("en-PK", {
     style: "currency",
@@ -433,18 +511,24 @@ async function requestNotificationPermission() {
 
 function MobileNotificationCenter({
   language,
-  onOpenBooking,
+  onOpenNotification,
   token,
   text,
 }: {
   language: Language;
-  onOpenBooking?: (bookingId?: string | null) => void;
+  onOpenNotification: (notification: AppNotification) => Promise<void>;
   token: string;
   text: Record<string, string>;
 }) {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [banner, setBanner] = useState<AppNotification | null>(null);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
   const [muted, setMuted] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return window.localStorage.getItem(SOUND_MUTE_KEY) === "true";
@@ -452,15 +536,109 @@ function MobileNotificationCenter({
   const [error, setError] = useState("");
   const seenIds = useRef(new Set<string>());
   const hasLoaded = useRef(false);
+  const processedClickId = useRef<string | null>(null);
+
+  const markAsRead = useCallback(
+    async (notificationId: string): Promise<boolean> => {
+      try {
+        const marked = await apiRequest<AppNotification>(
+          `/notifications/${notificationId}/read`,
+          token,
+          { method: "PATCH" },
+        );
+        setNotifications((current) =>
+          current.map((notification) =>
+            notification.id === notificationId
+              ? {
+                  ...notification,
+                  is_read: true,
+                  read_at: marked.read_at,
+                }
+              : notification,
+          ),
+        );
+        setBanner((current) =>
+          current?.id === notificationId ? null : current,
+        );
+        setError("");
+        void navigator.serviceWorker?.ready
+          .then((registration) =>
+            registration.active?.postMessage({
+              type: "notification:read",
+              notification_id: notificationId,
+            }),
+          )
+          .catch((serviceWorkerError: unknown) =>
+            console.error(
+              "Could not dismiss the read system notification.",
+              serviceWorkerError,
+            ),
+          );
+        try {
+          const count = await apiRequest<{ unread_count: number }>(
+            "/notifications/unread-count",
+            token,
+          );
+          setUnreadCount(count.unread_count);
+          syncAppBadge(count.unread_count);
+        } catch (countError) {
+          setError(
+            countError instanceof Error
+              ? countError.message
+              : text.notificationError,
+          );
+        }
+        return true;
+      } catch (requestError) {
+        setError(
+          requestError instanceof Error
+            ? requestError.message
+            : text.notificationError,
+        );
+        return false;
+      }
+    },
+    [text.notificationError, token],
+  );
+
+  const openNotification = useCallback(
+    async (notification: AppNotification) => {
+      try {
+        if (notification.booking_id) {
+          await onOpenNotification(notification);
+        }
+        const readConfirmed = await markAsRead(notification.id);
+        if (readConfirmed) setIsOpen(false);
+      } catch (openError) {
+        setError(
+          openError instanceof Error
+            ? openError.message
+            : text.notificationError,
+        );
+      }
+    },
+    [markAsRead, onOpenNotification, text.notificationError],
+  );
 
   useEffect(() => {
     let cancelled = false;
     let running = false;
     const poll = async () => {
       if (running || document.hidden) return;
+      if (!navigator.onLine) {
+        setLoading(false);
+        return;
+      }
       running = true;
       try {
-        const next = await apiRequest<AppNotification[]>("/notifications", token);
+        const [next, notificationCount, chatCount] = await Promise.all([
+          apiRequest<AppNotification[]>("/notifications", token),
+          apiRequest<{ unread_count: number }>(
+            "/notifications/unread-count",
+            token,
+          ),
+          apiRequest<{ unread_count: number }>("/chat/unread-count", token),
+        ]);
         if (cancelled) return;
         const fresh = hasLoaded.current
           ? next.filter(
@@ -471,11 +649,37 @@ function MobileNotificationCenter({
         next.forEach((notification) => seenIds.current.add(notification.id));
         hasLoaded.current = true;
         setNotifications(next);
+        setUnreadCount(notificationCount.unread_count);
+        setUnreadChatCount(chatCount.unread_count);
+        syncAppBadge(notificationCount.unread_count);
         setError("");
+        setLoading(false);
+
+        const notificationId = new URLSearchParams(
+          window.location.search,
+        ).get("notification_id");
+        if (
+          notificationId &&
+          processedClickId.current !== notificationId
+        ) {
+          const clickedNotification = next.find(
+            (notification) => notification.id === notificationId,
+          );
+          if (clickedNotification) {
+            processedClickId.current = notificationId;
+            const url = new URL(window.location.href);
+            url.searchParams.delete("notification_id");
+            window.history.replaceState(
+              {},
+              "",
+              `${url.pathname}${url.search}${url.hash}`,
+            );
+            await openNotification(clickedNotification);
+          }
+        }
 
         if (fresh.length > 0) {
           setBanner(fresh[0] ?? null);
-          playNotificationChime();
           if (
             "Notification" in window &&
             window.Notification.permission === "granted" &&
@@ -494,7 +698,17 @@ function MobileNotificationCenter({
                         ? notification.body_ur
                         : notification.body_en,
                     icon: "/icon-192.png",
-                    tag: notification.id,
+                    badge: "/badge.svg",
+                    tag: notificationTag(notification),
+                    requireInteraction: true,
+                    silent: muted,
+                    data: {
+                      id: notification.id,
+                      notification_id: notification.id,
+                      type: notification.type,
+                      booking_id: notification.booking_id,
+                      message_id: notification.message_id,
+                    },
                   },
                 );
               }
@@ -511,6 +725,7 @@ function MobileNotificationCenter({
         }
       } catch (requestError) {
         if (!cancelled) {
+          setLoading(false);
           setError(
             requestError instanceof Error
               ? requestError.message
@@ -524,15 +739,59 @@ function MobileNotificationCenter({
     void poll();
     const timer = window.setInterval(() => void poll(), 5000);
     const onVisible = () => {
-      if (!document.hidden) void poll();
+      if (!document.hidden) {
+        setIsOnline(navigator.onLine);
+        void poll();
+      }
+    };
+    const onOnline = () => {
+      setIsOnline(true);
+      void poll();
+    };
+    const onOffline = () => setIsOnline(false);
+    const onWorkerMessage = (event: MessageEvent<{
+      type?: string;
+      unread_count?: number;
+    }>) => {
+      if (
+        event.data?.type !== "notification:new" &&
+        event.data?.type !== "notification:count"
+      ) {
+        return;
+      }
+      if (typeof event.data.unread_count === "number") {
+        setUnreadCount(event.data.unread_count);
+        syncAppBadge(event.data.unread_count);
+      }
+      if (event.data.type === "notification:new") void poll();
+    };
+    const onNotificationCount = (event: Event) => {
+      const count = (event as CustomEvent<number>).detail;
+      if (typeof count !== "number") return;
+      setUnreadCount(count);
+      syncAppBadge(count);
+    };
+    const onChatCount = (event: Event) => {
+      const count = (event as CustomEvent<number>).detail;
+      if (typeof count === "number") setUnreadChatCount(count);
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("alyani-notification-count", onNotificationCount);
+    window.addEventListener("alyani-chat-count", onChatCount);
+    navigator.serviceWorker?.addEventListener("message", onWorkerMessage);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("alyani-notification-count", onNotificationCount);
+      window.removeEventListener("alyani-chat-count", onChatCount);
+      navigator.serviceWorker?.removeEventListener("message", onWorkerMessage);
     };
-  }, [language, text.notificationError, token]);
+  }, [language, muted, openNotification, text.notificationError, token]);
 
   useEffect(() => {
     if (!banner) return;
@@ -550,36 +809,9 @@ function MobileNotificationCenter({
     });
   }
 
-  async function markAsRead(notificationId: string) {
-    try {
-      await apiRequest(
-        `/notifications/${notificationId}/read`,
-        token,
-        { method: "PATCH" },
-      );
-      setNotifications((current) =>
-        current.map((notification) =>
-          notification.id === notificationId
-            ? { ...notification, is_read: true }
-            : notification,
-        ),
-      );
-      setBanner((current) =>
-        current?.id === notificationId ? null : current,
-      );
-      setError("");
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : text.notificationError,
-      );
-    }
-  }
-
-  const unreadCount = notifications.filter(
+  const unreadNotifications = notifications.filter(
     (notification) => !notification.is_read,
-  ).length;
+  );
 
   return (
     <>
@@ -630,16 +862,37 @@ function MobileNotificationCenter({
                 {error}
               </p>
             )}
-            {notifications.length === 0 ? (
+            {!isOnline && (
+              <p className="px-4 py-2 text-xs text-amber-200" role="status">
+                {text.offlineNotifications}
+              </p>
+            )}
+            {unreadChatCount > 0 && (
+              <p className="px-4 py-2 text-xs text-[#00F5D4]">
+                {text.unreadChats}: {unreadChatCount}
+              </p>
+            )}
+            {loading ? (
+              <p className="px-4 py-5 text-sm text-slate-400" role="status">
+                {text.loadingNotifications}
+              </p>
+            ) : unreadNotifications.length === 0 ? (
               <p className="px-4 py-5 text-sm text-slate-400">
                 {text.noNotifications}
               </p>
             ) : (
               <ul className="max-h-80 divide-y divide-white/[0.07] overflow-y-auto">
-                {notifications.map((notification) => (
+                {unreadNotifications.map((notification) => (
                   <li className="px-4 py-3" key={notification.id}>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
+                    <button
+                      className="flex w-full items-start gap-3 text-left"
+                      onClick={() => void openNotification(notification)}
+                      type="button"
+                    >
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#00F5D4]/10 text-sm font-bold text-[#00F5D4]">
+                        {notificationIcon(notification.type)}
+                      </span>
+                      <span className="min-w-0 flex-1">
                         <p className="text-sm font-semibold">
                           {language === "ur"
                             ? notification.title_ur
@@ -650,17 +903,24 @@ function MobileNotificationCenter({
                             ? notification.body_ur
                             : notification.body_en}
                         </p>
-                      </div>
-                      {!notification.is_read && (
-                        <button
-                          className="shrink-0 text-[11px] font-semibold text-[#00F5D4]"
-                          onClick={() => void markAsRead(notification.id)}
-                          type="button"
-                        >
-                          {text.markRead}
-                        </button>
-                      )}
-                    </div>
+                        <span className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span>
+                            {new Date(notification.created_at).toLocaleString(
+                              language === "ur" ? "ur-PK" : "en-PK",
+                              { dateStyle: "short", timeStyle: "short" },
+                            )}
+                          </span>
+                          {notification.booking_id && (
+                            <span className="truncate">
+                              {notification.type === "NEW_MESSAGE"
+                                ? "Chat"
+                                : "Booking"}{" "}
+                              · {notification.booking_id.slice(0, 8)}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -676,14 +936,11 @@ function MobileNotificationCenter({
           <div className="flex items-start justify-between gap-3">
             <button
               className="flex flex-1 items-start gap-3 text-left"
-              onClick={() => {
-                onOpenBooking?.((banner as unknown as { booking_id?: string | null }).booking_id);
-                void markAsRead(banner.id);
-              }}
+              onClick={() => void openNotification(banner)}
               type="button"
             >
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#00F5D4]/15 text-[#00F5D4]">
-                🔔
+                {notificationIcon(banner.type)}
               </span>
               <div>
                 <p className="text-sm font-bold text-white">
@@ -707,6 +964,26 @@ function MobileNotificationCenter({
       )}
     </>
   );
+}
+
+function notificationTag(notification: AppNotification) {
+  const reference = notification.booking_id || notification.id;
+  return notification.type === "NEW_MESSAGE"
+    ? `chat-${reference}`
+    : `booking-${reference}`;
+}
+
+function notificationIcon(type: NotificationType) {
+  switch (type) {
+    case "NEW_REQUEST":
+      return "↗";
+    case "BOOKING_ACCEPTED":
+      return "✓";
+    case "COUNTER_OFFER":
+      return "↔";
+    case "NEW_MESSAGE":
+      return "✉";
+  }
 }
 
 export default function Home() {
@@ -1175,15 +1452,21 @@ export default function Home() {
   const activeBookingPricingMode = activeBooking?.pricing_mode;
   const activeBookingStatus = activeBooking?.status;
   useEffect(() => {
-    if (!token || !activeBookingId) return;
+    if (!token || !activeBookingId || tab !== "active") return;
     let cancelled = false;
+    let inFlight = false;
     const loadMessagesAndBids = async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
       try {
         const result = await apiRequest<Message[]>(
           `/bookings/${activeBookingId}/messages`,
           token,
         );
         if (!cancelled) setMessages(result);
+        if (!cancelled) {
+          await markConversationSeen(token, activeBookingId);
+        }
         if (
           role === "customer" &&
           activeBookingPricingMode === "bidding" &&
@@ -1201,49 +1484,129 @@ export default function Home() {
         if (!cancelled) {
           console.error("Could not load booking messages or bids.", requestError);
         }
+      } finally {
+        inFlight = false;
       }
     };
     void loadMessagesAndBids();
     const timer = window.setInterval(() => void loadMessagesAndBids(), 5000);
+    const onVisible = () => {
+      if (!document.hidden) void loadMessagesAndBids();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [token, activeBookingId, activeBookingPricingMode, activeBookingStatus, role]);
+  }, [
+    token,
+    activeBookingId,
+    activeBookingPricingMode,
+    activeBookingStatus,
+    role,
+    tab,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     const loadJobChat = async () => {
       await Promise.resolve();
       if (cancelled) return;
-      if (!token || !chatJobId) {
+      if (
+        !token ||
+        !chatJobId ||
+        (tab !== "jobs" && tab !== "dashboard")
+      ) {
         setChatJobMessages([]);
         return;
       }
+      if (inFlight || document.hidden) return;
+      inFlight = true;
       try {
         const result = await apiRequest<Message[]>(
           `/bookings/${chatJobId}/messages`,
           token,
         );
         if (!cancelled) setChatJobMessages(result);
+        if (!cancelled) {
+          await markConversationSeen(token, chatJobId);
+        }
       } catch (chatError) {
         if (!cancelled) {
           console.error("Could not load pending job chat.", chatError);
         }
+      } finally {
+        inFlight = false;
       }
     };
     void loadJobChat();
-    if (!token || !chatJobId) {
+    if (
+      !token ||
+      !chatJobId ||
+      (tab !== "jobs" && tab !== "dashboard")
+    ) {
       return () => {
         cancelled = true;
       };
     }
     const timer = window.setInterval(() => void loadJobChat(), 5000);
+    const onVisible = () => {
+      if (!document.hidden) void loadJobChat();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [token, chatJobId]);
+  }, [token, chatJobId, tab]);
+
+  const openNotificationDestination = useCallback(
+    async (notification: AppNotification) => {
+      if (!token || !notification.booking_id) return;
+      const bookingId = notification.booking_id;
+      const currentBookings = await apiRequest<Booking[]>(
+        "/bookings/mine",
+        token,
+      );
+      setBookings(currentBookings);
+      const isAssignedBooking = currentBookings.some(
+        (booking) => booking.id === bookingId,
+      );
+      const isPendingProviderJob =
+        role === "provider" && !isAssignedBooking;
+      if (isPendingProviderJob) {
+        const jobs = await apiRequest<AvailableJob[]>(
+          "/bookings/available",
+          token,
+        );
+        setAvailableJobs(jobs);
+        if (!jobs.some((job) => job.id === bookingId)) {
+          throw new Error("This booking is no longer available to your account.");
+        }
+        setTab("jobs");
+        setChatJobId(notification.type === "NEW_MESSAGE" ? bookingId : null);
+      } else {
+        if (!isAssignedBooking) {
+          throw new Error("This booking is no longer available to your account.");
+        }
+        setSelectedBookingId(bookingId);
+        setChatJobId(null);
+        setTab("active");
+      }
+
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+      await apiRequest<Message[]>(`/bookings/${bookingId}/messages`, token);
+      if (notification.type === "NEW_MESSAGE") {
+        await markConversationSeen(token, bookingId);
+      }
+    },
+    [role, token],
+  );
 
   function acceptAuth(response: AuthResponse) {
     if (typeof window !== "undefined" && response.refresh_token) {
@@ -2568,10 +2931,7 @@ export default function Home() {
             )}
             <MobileNotificationCenter
               language={language}
-              onOpenBooking={(bookingId) => {
-                if (bookingId) setSelectedBookingId(bookingId);
-                setTab("active");
-              }}
+              onOpenNotification={openNotificationDestination}
               text={t}
               token={token}
             />
@@ -4036,6 +4396,18 @@ function ActiveBookingView({
                         language === "ur" ? "ur-PK" : "en-PK",
                         { hour: "2-digit", minute: "2-digit" },
                       )}
+                      {message.sender_id === userId && message.delivered_at && (
+                        <span
+                          aria-label={message.seen_at ? "Seen" : "Delivered"}
+                          className={`ms-1 font-semibold ${
+                            message.seen_at
+                              ? "text-[#00F5D4] drop-shadow-[0_0_6px_#00F5D4]"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          {message.seen_at ? "✓✓" : "✓"}
+                        </span>
+                      )}
                     </p>
                   </div>
                 ))
@@ -4352,6 +4724,18 @@ function ProviderJobCard({
                   key={msg.id}
                 >
                   {msg.content}
+                  {msg.sender_id === userId && msg.delivered_at && (
+                    <span
+                      aria-label={msg.seen_at ? "Seen" : "Delivered"}
+                      className={`ms-1 font-semibold ${
+                        msg.seen_at
+                          ? "text-[#00F5D4] drop-shadow-[0_0_6px_#00F5D4]"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {msg.seen_at ? "✓✓" : "✓"}
+                    </span>
+                  )}
                 </div>
               ))
             )}

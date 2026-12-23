@@ -835,6 +835,9 @@ export class BookingsService {
         title_ur: 'پرووائیڈر کی نئی قیمت',
         body_en: 'A provider sent a price quote for your booking.',
         body_ur: 'پرووائیڈر نے آپ کی بکنگ کے لیے قیمت بھیجی ہے۔',
+        type: 'COUNTER_OFFER',
+        event_key: `booking-quote:${booking.id}:${savedQuote.quoted_price_pkr}`,
+        booking_id: booking.id,
       });
       return {
         ...savedQuote,

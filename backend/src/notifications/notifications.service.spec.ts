@@ -1,4 +1,5 @@
 import * as webPush from 'web-push';
+import { NotFoundException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { PoolClient } from 'pg';
 import type { DatabaseService } from '../database/database.service.js';
@@ -56,5 +57,118 @@ describe('NotificationsService', () => {
         body_ur: 'باڈی',
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('scopes unread counts to the authenticated user', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ unread_count: 4 }] });
+    const database = { query } as unknown as DatabaseService;
+    const service = new NotificationsService(database, makeConfig({}));
+
+    await expect(service.getUnreadCount('user-1')).resolves.toEqual({
+      unread_count: 4,
+    });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('AND is_read = FALSE'),
+      ['user-1'],
+    );
+  });
+
+  it('only marks a notification read for its owner and preserves its first read time', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
+    const database = { query } as unknown as DatabaseService;
+    const service = new NotificationsService(database, makeConfig({}));
+
+    await expect(service.markRead('owner-id', 'notification-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'read_at = COALESCE(read_at, NOW())',
+      ),
+      ['notification-id', 'owner-id'],
+    );
+  });
+
+  it('marks only one user’s notifications for a booking as read', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rowCount: 2 })
+      .mockResolvedValueOnce({ rows: [{ unread_count: 1 }] });
+    const database = { query } as unknown as DatabaseService;
+    const service = new NotificationsService(database, makeConfig({}));
+
+    await expect(
+      service.markBookingRead('owner-id', 'booking-id'),
+    ).resolves.toEqual({ updated: 2, unread_count: 1 });
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining(
+        'WHERE user_id = $1::uuid\n         AND booking_id = $2::uuid',
+      ),
+      ['owner-id', 'booking-id'],
+    );
+  });
+
+  it('keeps concurrent read requests idempotent', async () => {
+    const query = vi.fn().mockResolvedValue({
+        rows: [
+          {
+            id: 'notification-id',
+            user_id: 'owner-id',
+            type: 'NEW_MESSAGE',
+            title: 'Message',
+            body: 'Hello',
+            message_id: 'message-id',
+            read_at: new Date(),
+            is_read: true,
+            created_at: new Date(),
+          },
+        ],
+      });
+    const database = { query } as unknown as DatabaseService;
+    const service = new NotificationsService(database, makeConfig({}));
+
+    await Promise.all([
+      service.markRead('owner-id', 'notification-id'),
+      service.markRead('owner-id', 'notification-id'),
+    ]);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('COALESCE(read_at, NOW())'),
+      ['notification-id', 'owner-id'],
+    );
+  });
+
+  it('uses database uniqueness constraints to prevent duplicate notification records', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ id: 'notification-id' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    const client = { query } as unknown as PoolClient;
+    const service = new NotificationsService(
+      { query: vi.fn() } as unknown as DatabaseService,
+      makeConfig({}),
+    );
+    const content = {
+      title_en: 'New Booking Message',
+      title_ur: 'پیغام',
+      body_en: 'Hello',
+      body_ur: 'سلام',
+      event_key: 'chat-msg:message-id',
+      booking_id: 'booking-id',
+      message_id: 'message-id',
+    };
+
+    await service.notifyUser(client, 'owner-id', content);
+    await service.notifyUser(client, 'owner-id', content);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'ON CONFLICT DO NOTHING',
+      ),
+      expect.arrayContaining(['owner-id', 'NEW_MESSAGE', 'message-id']),
+    );
   });
 });

@@ -34,4 +34,23 @@ export class MessagesController {
   ) {
     return this.socialService.getMessages(user, bookingId);
   }
+
+  @Post('seen')
+  markSeen(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.socialService.markConversationSeen(user, bookingId);
+  }
+}
+
+@Controller('chat')
+@UseGuards(JwtAuthGuard)
+export class ChatReceiptsController {
+  constructor(private readonly socialService: SocialService) {}
+
+  @Get('unread-count')
+  getUnreadCount(@CurrentUser() user: AuthenticatedUser) {
+    return this.socialService.getUnreadChatCount(user);
+  }
 }

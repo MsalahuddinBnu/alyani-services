@@ -27,6 +27,19 @@ export class NotificationsController {
     return this.notifications.getForUser(user.id);
   }
 
+  @Get('unread-count')
+  getUnreadCount(@CurrentUser() user: AuthenticatedUser) {
+    return this.notifications.getUnreadCount(user.id);
+  }
+
+  @Patch('bookings/:bookingId/read')
+  markBookingNotificationsRead(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+  ) {
+    return this.notifications.markBookingRead(user.id, bookingId);
+  }
+
   @Patch(':id/read')
   markRead(
     @CurrentUser() user: AuthenticatedUser,

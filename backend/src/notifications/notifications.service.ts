@@ -6,6 +6,7 @@ import { DatabaseService } from '../database/database.service.js';
 import type { PushSubscribeDto } from './dto/push-subscribe.dto.js';
 import type {
   NotificationContent,
+  NotificationType,
   UserNotification,
 } from './notifications.types.js';
 
@@ -51,6 +52,30 @@ interface PushSubscriptionRow extends QueryResultRow {
   auth: string;
 }
 
+interface UnreadCountRow extends QueryResultRow {
+  unread_count: number;
+}
+
+function resolveNotificationType(content: NotificationContent): NotificationType {
+  if (content.type) return content.type;
+  if (content.event_key?.startsWith('chat-msg:')) return 'NEW_MESSAGE';
+  if (
+    content.event_key?.startsWith('booking-accepted:') ||
+    content.event_key?.startsWith('bid-accepted:') ||
+    content.title_en.toLowerCase().includes('accepted')
+  ) {
+    return 'BOOKING_ACCEPTED';
+  }
+  if (
+    content.event_key?.startsWith('new-bid:') ||
+    content.title_en.toLowerCase().includes('offer') ||
+    content.title_en.toLowerCase().includes('quote')
+  ) {
+    return 'COUNTER_OFFER';
+  }
+  return 'NEW_REQUEST';
+}
+
 @Injectable()
 export class NotificationsService {
   private readonly webPushConfigured: boolean;
@@ -87,7 +112,8 @@ export class NotificationsService {
   async getForUser(userId: string): Promise<UserNotification[]> {
     const result = await this.database.query<NotificationRow>(
       `SELECT id, user_id, title_en, title_ur, body_en, body_ur,
-              event_key, booking_id, is_read, created_at
+              type, title, body, event_key, booking_id, message_id,
+              read_at, is_read, created_at
        FROM public.notifications
        WHERE user_id = $1::uuid
        ORDER BY created_at DESC, id DESC
@@ -97,16 +123,29 @@ export class NotificationsService {
     return result.rows;
   }
 
+  async getUnreadCount(userId: string): Promise<{ unread_count: number }> {
+    const result = await this.database.query<UnreadCountRow>(
+      `SELECT COUNT(*)::int AS unread_count
+       FROM public.notifications
+      WHERE user_id = $1::uuid
+        AND is_read = FALSE
+        AND read_at IS NULL`,
+      [userId],
+    );
+    return { unread_count: result.rows[0]?.unread_count ?? 0 };
+  }
+
   async markRead(
     userId: string,
     notificationId: string,
   ): Promise<UserNotification> {
     const result = await this.database.query<NotificationRow>(
       `UPDATE public.notifications
-       SET is_read = TRUE
+       SET is_read = TRUE, read_at = COALESCE(read_at, NOW())
        WHERE id = $1::uuid AND user_id = $2::uuid
-       RETURNING id, user_id, title_en, title_ur, body_en, body_ur,
-                 event_key, booking_id, is_read, created_at`,
+       RETURNING id, user_id, type, title, body, title_en, title_ur,
+                 body_en, body_ur, event_key, booking_id, message_id,
+                 read_at, is_read, created_at`,
       [notificationId, userId],
     );
     const notification = result.rows[0];
@@ -116,11 +155,31 @@ export class NotificationsService {
     return notification;
   }
 
+  async markBookingRead(
+    userId: string,
+    bookingId: string,
+  ): Promise<{ updated: number; unread_count: number }> {
+    const updated = await this.database.query(
+      `UPDATE public.notifications
+       SET is_read = TRUE, read_at = COALESCE(read_at, NOW())
+       WHERE user_id = $1::uuid
+         AND booking_id = $2::uuid
+         AND is_read = FALSE
+         AND read_at IS NULL`,
+      [userId, bookingId],
+    );
+    return {
+      updated: updated.rowCount ?? 0,
+      ...(await this.getUnreadCount(userId)),
+    };
+  }
+
   async markAllRead(userId: string): Promise<{ updated: number }> {
     const result = await this.database.query(
       `UPDATE public.notifications
-       SET is_read = TRUE
-       WHERE user_id = $1::uuid AND is_read = FALSE`,
+       SET is_read = TRUE, read_at = COALESCE(read_at, NOW())
+       WHERE user_id = $1::uuid
+         AND (is_read = FALSE OR read_at IS NULL)`,
       [userId],
     );
     return { updated: result.rowCount ?? 0 };
@@ -178,15 +237,17 @@ export class NotificationsService {
     userId: string,
     content: NotificationContent,
   ): Promise<void> {
+    const type = resolveNotificationType(content);
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO public.notifications (
-         user_id, title_en, title_ur, body_en, body_ur, event_key, booking_id
+         user_id, title_en, title_ur, body_en, body_ur,
+         type, title, body, event_key, booking_id, message_id
        )
        VALUES (
-         $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text, $7::uuid
+         $1::uuid, $2::text, $3::text, $4::text, $5::text,
+         $6::text, $7::text, $8::text, $9::text, $10::uuid, $11::uuid
        )
-       ON CONFLICT (user_id, event_key) WHERE event_key IS NOT NULL
-       DO NOTHING
+       ON CONFLICT DO NOTHING
        RETURNING id`,
       [
         userId,
@@ -194,14 +255,32 @@ export class NotificationsService {
         content.title_ur,
         content.body_en,
         content.body_ur,
+        type,
+        content.title_en,
+        content.body_en,
         content.event_key ?? null,
         content.booking_id ?? null,
+        content.message_id ?? null,
       ],
     );
 
     if (inserted.rows[0] && this.webPushConfigured) {
+      const count = await client.query<UnreadCountRow>(
+        `SELECT COUNT(*)::int AS unread_count
+         FROM public.notifications
+        WHERE user_id = $1::uuid
+          AND is_read = FALSE
+          AND read_at IS NULL`,
+        [userId],
+      );
       // Fire-and-forget Web Push so DB transaction never fails on push errors
-      void this.sendWebPushToUser(userId, content);
+      void this.sendWebPushToUser(
+        userId,
+        inserted.rows[0].id,
+        type,
+        count.rows[0]?.unread_count ?? 0,
+        content,
+      );
     }
   }
 
@@ -221,6 +300,9 @@ export class NotificationsService {
 
   private async sendWebPushToUser(
     userId: string,
+    notificationId: string,
+    type: NotificationType,
+    unreadCount: number,
     content: NotificationContent,
   ): Promise<void> {
     if (!this.webPushConfigured || !this.webPushClient) return;
@@ -235,11 +317,16 @@ export class NotificationsService {
       if (!subs.rows.length) return;
 
       const payload = JSON.stringify({
+        id: notificationId,
+        notification_id: notificationId,
+        type,
         title: content.title_en,
         body: content.body_en,
         title_ur: content.title_ur,
         body_ur: content.body_ur,
         booking_id: content.booking_id ?? null,
+        message_id: content.message_id ?? null,
+        unread_count: unreadCount,
       });
 
       await Promise.all(

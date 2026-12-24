@@ -237,3 +237,58 @@ select {
   color: #ffffff;
   background: #4f46e5;
 }
+
+
+/* Fix Google Pill Button White Corners */
+div:has(> iframe[src*="google.com"]),
+div:has(> div > iframe[src*="google.com"]) {
+  border-radius: 9999px !important;
+  overflow: hidden !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  background: transparent !important;
+  box-shadow: 0 4px 20px rgba(79, 70, 229, 0.25) !important;
+}
+
+/* Separate Verified Provider Cards & Brighten Auth Buttons */
+div:has(> div > button[type="button"]) > div:has(> PhotoGallery),
+div:has(> div > span + span) + div {
+  margin-bottom: 14px !important;
+}
+
+button[type="submit"],
+button.btn-primary,
+form button[type="submit"] {
+  background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%) !important;
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  box-shadow: 0 6px 24px rgba(99, 102, 241, 0.45) !important;
+}
+
+
+/* 1. Fix Google Pill Button White Corners */
+div:has(> iframe[src*="https://google.com"]),
+div:has(> div > iframe[src*="https://google.com"]) {
+  border-radius: 9999px !important;
+  overflow: hidden !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  background: transparent !important;
+  box-shadow: 0 4px 20px rgba(79, 70, 229, 0.25) !important;
+}
+
+/* 2. Make Sign In / Create Account Submit Button Vibrant */
+form button[type="submit"] {
+  background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%) !important;
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.45) !important;
+}
+
+/* 3. Separate & Elevate Verified Provider Cards (Ahmad, Jaffar, etc.) */
+article {
+  background: linear-gradient(180deg, rgba(14, 20, 47, 0.96) 0%, rgba(10, 15, 36, 0.98) 100%) !important;
+  border: 1px solid rgba(99, 102, 241, 0.35) !important;
+  border-radius: 18px !important;
+  padding: 16px !important;
+  margin-bottom: 14px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
